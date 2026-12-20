@@ -1,0 +1,8 @@
+.engine/
+.gradle/
+.idea/
+build/
+libs/
+local.properties
+
+Cove-debug.apk

@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' version '8.9.2' }
+android {
+    namespace 'local.cove.network'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'local.cove.network'
+        minSdk 33
+        targetSdk 35
+        versionCode 1
+        versionName '0.9-android.1'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies { implementation files('libs/libbox.aar') }
