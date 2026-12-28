@@ -21,7 +21,7 @@ Cove accepts common VLESS, VMess, Trojan, Shadowsocks, SOCKS, HTTP(S), Hysteria,
 
 ## Rebuild
 
-Run `./build.sh` and `./check.sh` from this folder. Building uses the local Happ installation for its Apple silicon engine slices, GeoIP and GeoSite data, plus Command Line Tools, Python and OpenSSL. The packaged app contains those resources for local use. The native executable is ad hoc signed. The PF integration is for this local build. Apple advises using Network Extension in distributed VPN software.
+Run `./build.sh` and `./check.sh` from this folder. Building requires Command Line Tools and Python 3. The build downloads pinned upstream components and verifies their SHA-256 checksums. The native executable is ad hoc signed. The PF integration is for this local build. Apple advises using Network Extension in distributed VPN software.
 
 ## Cove 0.5
 
@@ -47,7 +47,7 @@ check.sh exercises anonymous local XPC with matching and mismatched code hashes 
 
 ## Cove 0.7 speed test
 
-In Servers, click Speed test on a profile to begin immediately. Cove makes one 10 MB download and one 3 MB synthetic upload to speed.cloudflare.com, plus network overhead. It uses the profile’s SOCKS connection for both transfers. Testing an inactive profile creates a temporary backend without changing the system proxy or TUN. With the firewall lock active, only the connected profile can be tested.
+In Servers, click Speed test on a profile to begin immediately. Cove makes one 10 MB download and one 3 MB synthetic upload to speed.cloudflare.com, plus network overhead. If Cloudflare fails, Cove can retry through Clouvider’s LibreSpeed endpoint in Amsterdam. Both services can see the exit IP. It uses the profile’s SOCKS connection for both transfers. Testing an inactive profile creates a temporary backend without changing the system proxy or TUN. With the firewall lock active, only the connected profile can be tested.
 
 Results are single-transfer application throughput in decimal Mbps. The elapsed time includes the request and response after proxy and TLS setup. Slow responses can lower the estimate, especially on high-latency links. Each direction has a 25-second timeout. Missing or partial transfers appear as a dash. Stop cancels the running test and retains prior results. Speeds are held in memory until Cove closes. Ping All never performs a speed test.
 
@@ -59,7 +59,7 @@ Ping results below 100 ms are green, 100–249 ms are orange and 250 ms or highe
 
 ## Cove 0.9 automatic server switching
 
-Enable Automatic server switching in Settings and allow notifications. It is off by default. While connected, a reusable ephemeral HTTPS client checks a small 204 endpoint through the active SOCKS backend roughly every minute (two minutes in Low Power Mode). It pauses during sleep, skips checks without a usable network path and waits for manual performance tests. Google and Cloudflare see the IP of the proxy exit during their checks. Two different checks must fail before Cove sends one outage notification.
+Enable Auto switch in the sidebar and allow notifications. It is off by default. While connected, a reusable ephemeral HTTPS client checks a small 204 endpoint through the active SOCKS backend roughly every minute (two minutes in Low Power Mode). It pauses during sleep, skips checks without a usable network path and waits for manual performance tests. Google and Cloudflare see the IP of the proxy exit during their checks. Two different checks must fail before Cove sends one outage notification.
 
 Cove measures up to three alternate profiles at a time across saved subscriptions. It stops starting new tests after 20 seconds, waits for current ones to finish and rechecks the active server before switching. It uses the lowest successful time from that scan. If no server responds it backs off to five minutes, or ten in Low Power Mode. A switch reconnects the network session. Without the firewall lock, regular traffic may resume during reconnection.
 

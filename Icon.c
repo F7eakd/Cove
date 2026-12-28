@@ -19,7 +19,8 @@ static void paint(CGContextRef ctx, CGColorSpaceRef space, CGFloat colors[],
   CGGradientRelease(g);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  int white = argc > 1 && strcmp(argv[1], "white") == 0;
   CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   for (int base = 16; base <= 512; base *= 2) {
     if (base == 64)
@@ -36,51 +37,32 @@ int main(void) {
       CGContextRestoreGState(c);
       rounded(c, CGRectMake(100, 100, 824, 824), 188);
       CGContextClip(c);
-      // Dark graphite, with a cool highlight along the upper edge.
-      paint(c, rgb, (CGFloat[]){.195, .21, .245, 1, .034, .04, .065, 1},
+      paint(c, rgb, white ? (CGFloat[]){1,1,1,1,.88,.89,.88,1}
+                          : (CGFloat[]){.225,.23,.225,1,.055,.061,.062,1},
             CGPointMake(400, 924), CGPointMake(570, 100));
       CGContextSaveGState(c);
       CGContextSetLineWidth(c, 6);
       rounded(c, CGRectMake(103, 103, 818, 818), 185);
       CGContextReplacePathWithStrokedPath(c);
       CGContextClip(c);
-      paint(c, rgb, (CGFloat[]){1, 1, 1, .26, .72, .80, 1, .08},
+      paint(c, rgb, (CGFloat[]){1,1,1,.27,1,1,1,.055},
             CGPointMake(512, 924), CGPointMake(512, 100));
       CGContextRestoreGState(c);
       CGContextSetLineCap(c, kCGLineCapRound);
-      CGContextSetLineJoin(c, kCGLineJoinRound);
-      CGContextSetLineWidth(c, px <= 32 ? 80 : 68);
-      CGContextMoveToPoint(c, 512, 772);
-      CGContextAddCurveToPoint(c, 578, 721, 680, 701, 735, 694);
-      CGContextAddCurveToPoint(c, 753, 437, 665, 335, 512, 244);
-      CGContextAddCurveToPoint(c, 359, 335, 271, 437, 289, 694);
-      CGContextAddCurveToPoint(c, 344, 701, 446, 721, 512, 772);
-      CGContextClosePath(c);
-      CGContextReplacePathWithStrokedPath(c);
-      CGPathRef shield = CGContextCopyPath(c);
-      if (px >= 64) {
-        CGContextSaveGState(c);
-        CGColorRef glow = CGColorCreate(rgb, (CGFloat[]){.09, .49, 1, .34});
-        CGContextSetShadowWithColor(c, CGSizeMake(0, -8), px * .045, glow);
-        CGColorRelease(glow);
-        CGContextSetRGBFillColor(c, .16, .43, .99, 1);
-        CGContextFillPath(c);
-        CGContextRestoreGState(c);
-        CGContextAddPath(c, shield);
+      CGContextSetLineWidth(c, px <= 32 ? 84 : 74);
+      for (int row = -1; row <= 1; row++) {
+        CGFloat y = 480 + row * 164;
+        CGContextMoveToPoint(c, 256, y);
+        for (int x = 256; x < 768; x += 256) {
+          CGContextAddCurveToPoint(c, x+48,y, x+80,y+64, x+128,y+64);
+          CGContextAddCurveToPoint(c, x+176,y+64, x+208,y, x+256,y);
+        }
       }
-      CGPathRelease(shield);
-      CGContextSaveGState(c);
-      CGContextClip(c);
-      paint(c, rgb, (CGFloat[]){.32, .91, 1, 1, .24, .36, 1, 1},
-            CGPointMake(400, 800), CGPointMake(595, 230));
-      CGContextRestoreGState(c);
-      CGContextSetLineWidth(c, px <= 32 ? 72 : 56);
-      CGContextMoveToPoint(c, 312, 495);
-      CGContextAddCurveToPoint(c, 460, 637, 529, 381, 710, 546);
       CGContextReplacePathWithStrokedPath(c);
       CGContextClip(c);
-      paint(c, rgb, (CGFloat[]){.37, .88, 1, 1, .53, 1, .90, 1},
-            CGPointMake(310, 485), CGPointMake(700, 545));
+      paint(c, rgb, white ? (CGFloat[]){.21,.22,.21,1,.05,.06,.06,1}
+                          : (CGFloat[]){1,.97,.67,1,1,.85,.30,1},
+            CGPointMake(512, 774), CGPointMake(512, 296));
       char file[128];
       snprintf(file, sizeof(file), "build/Cove.iconset/icon_%dx%d%s.png", base,
                base, scale == 2 ? "@2x" : "");

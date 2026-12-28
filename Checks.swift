@@ -8,6 +8,22 @@ import Foundation
     precondition(Country.flag("127.0.0.1").isEmpty)
     precondition(Country.code("example.org") == nil)
     precondition(L("Home") == "Home")
+    let now = Date(timeIntervalSince1970: 100000)
+    let plan = PlanUsage("Upload= 125; DOWNLOAD=375; total=1000; expire=186401", now: now)!
+    precondition(plan.used == 500 && plan.remaining == 500 && plan.daysLeft(at: now) == 2)
+    precondition(plan.daysLeft(at: now.addingTimeInterval(90000)) == 0)
+    precondition(PlanUsage("total=0; upload=0; download=900; expire=0")?.remaining == nil)
+    precondition(PlanUsage("total=20; upload=4; download=30")?.remaining == 0)
+    precondition(PlanUsage("upload=9223372036854775807;download=1")?.used == nil)
+    precondition(PlanUsage("download=12")?.used == nil && PlanUsage("expire=bad; total=-1") == nil)
+    let restoredPlan = try JSONDecoder().decode(PlanUsage.self, from: JSONEncoder().encode(plan))
+    precondition(restoredPlan == plan)
+    let response = HTTPURLResponse(
+      url: URL(string: "https://example.org/feed")!, statusCode: 200,
+      httpVersion: nil,
+      headerFields: ["Subscription-Userinfo": "upload=35; download=65; total=125; expire=0"])!
+    precondition(Subscription.metadata(response)?.remaining == 25)
+    print("Subscription quotas, expiry, partial headers and persistence OK")
     var applied = Rules()
     precondition(applied.routingSummary == "Local proxy · Bypass LAN")
     applied.mode = .system
@@ -46,8 +62,23 @@ import Foundation
     }
     let a = try Importer.link("trojan://demo@example.org:443#First")
     #if COVE_CHECKS
-      let simulated = SpeedTest().run(a, active: 21001) { _, _ in }
+      let offline = SpeedTest(probe: { _, _, _ in nil })
+      let skipped = offline.run(a, active: 21001, verify: true) { _, _ in
+        fatalError("Transfer started after unsuccessful reachability check")
+      }
+      precondition(skipped.latency == nil && skipped.down == nil && skipped.up == nil)
+      let online = SpeedTest(probe: { port, url, timeout in
+        precondition(port == 21001 && timeout == 3)
+        return url == Insight.healthURLs.last ? 41 : nil
+      })
+      let simulated = online.run(a, active: 21001, verify: true) { _, _ in }
+      precondition(simulated.latency == 41)
+      print("Speed preflight blocks unreachable servers and accepts fallback replies")
       precondition(simulated.down == 80 && simulated.up == 12)
+      let fallback = SpeedTest().run(a, active: 21003) { _, _ in }
+      precondition(fallback.usedFallback && fallback.down == 83.88608 && fallback.up == 12)
+      precondition(down.rate(Data("200 10000000 0.1 1.1".utf8), provider: .libreSpeed) == nil)
+      print("Speed fallback after HTTP 403, exact size and proxy selection OK")
       let cancel = SpeedTest()
       DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { cancel.cancel() }
       let begin = Date()
@@ -57,6 +88,41 @@ import Foundation
       print("Speed test proxy, transfer counts, Mbps, partial errors and cancellation OK")
     #endif
     let b = try Importer.link("trojan://demo@example.org:8443#Second")
+    let auto = ImportMode.automatic
+    for url in [
+      "https://example.org", " https://example.org:8443/sub?k=1\n",
+      "happ://add/https://example.org:443", "HAPP://import?url=https%3A%2F%2Fexample.org%2Fsub",
+    ] {
+      precondition(auto.isSubscription(url))
+      precondition(!ImportMode.configuration.isSubscription(url))
+    }
+    let links = "trojan://demo@example.org:443#First\ntrojan://demo@example.org:8443#Second"
+    for input in [links, Data(links.utf8).base64EncodedString()] {
+      precondition(!auto.isSubscription(input))
+      let imported = try await importGroup(
+        input, name: "", subscription: auto.isSubscription(input))
+      precondition(imported.source == nil && imported.servers == [a, b])
+    }
+    for proxy in [
+      "https://example.org:443", "https://user:pass@example.org",
+      "https://example.org:443\nhttps://second.example.org:443",
+    ] {
+      precondition(!auto.isSubscription(proxy))
+    }
+    for invalid in [
+      "http://example.org:8080/sub", "https://:443", "https://bad host/sub",
+      "trojan://missing", "garbage", "{",
+    ] {
+      let rejected = try? await importGroup(
+        invalid, name: "", subscription: auto.isSubscription(invalid))
+      precondition(rejected == nil)
+    }
+    let missed = try Importer.link("socks5://example.org:1080")
+    let tie = try Importer.link("socks5://example.org:1081")
+    let pingTimes = [a.id: 150, b.id: 0, tie.id: 150]
+    let sorted = [missed, tie, a, b].fastestFirst { pingTimes[$0] }
+    precondition(sorted == [b, tie, a, missed])
+    print("Paste detection, local imports, invalid inputs and stable ping ranking OK")
     precondition(a.host == b.host && a.id != b.id && Insight.unique([a, b, a]).count == 2)
     precondition(Insight.report("8.8.8.8")?.absoluteString == "https://ping0.cc/ip/8.8.8.8")
     precondition(Insight.report("127.0.0.1") == nil && Insight.report("8.8.8.8/path") == nil)
@@ -124,6 +190,34 @@ import Foundation
     )
     let first = Group(name: "One", source: nil, servers: [a, b])
     let second = Group(name: "Two", source: nil, servers: [b])
+    var plans = Library()
+    plans.groups = [
+      first, Group(name: "Remote", source: "https://example.org/sub", servers: [b], usage: plan),
+    ]
+    plans.selected = b.id
+    let persisted = try JSONDecoder().decode(Library.self, from: JSONEncoder().encode(plans))
+    precondition(persisted.currentPlan?.usage == plan && persisted.subscriptions.count == 1)
+    plans.selected = a.id
+    precondition(plans.currentPlan == nil)
+    plans.select(b, in: plans.groups[1])
+    let chosen = try JSONDecoder().decode(Library.self, from: JSONEncoder().encode(plans))
+    precondition(chosen.selectedGroup?.id == plans.groups[1].id)
+    plans.select(b, in: first)
+    precondition(plans.selectedGroup?.id == first.id)
+    plans.groups.removeFirst()
+    precondition(plans.selectedGroup?.id == chosen.selectedGroup?.id)
+    var removals = chosen
+    let removedID = removals.groups[1].id
+    removals.removeGroup(removedID)
+    precondition(removals.selected == b.id && removals.selectedGroupID == first.id)
+    removals.groups.append(Group(name: "Other", source: nil, servers: [missed]))
+    removals.toggleFavorite(a.id)
+    removals.removeGroup(first.id)
+    precondition(removals.server == missed && removals.favoriteIDs?.isEmpty == true)
+    removals.removeGroup(removals.groups[0].id)
+    precondition(
+      removals.groups.isEmpty && removals.selected == nil && removals.selectedGroupID == nil)
+    print("Selected group persistence, duplicate memberships and removal OK")
     favorites.groups = [first, second]
     favorites.selected = a.id
     favorites.toggleFavorite(b.id)
@@ -171,6 +265,19 @@ import Foundation
       prefs.policy = policy
       try Engine.check("router", prefs.router(upstream: 21001))
     }
+    for mode in [Mode.system, .local] {
+      var paused = prefs
+      paused.mode = mode
+      paused.policy = .only
+      precondition(paused.effective.apps.isEmpty && paused.effective.policy == .bypass)
+      try Engine.check("router", paused.effective.router(upstream: 21001))
+      paused.domains = "example.org"
+      precondition(paused.effective.policy == .only && paused.effective.terms == ["example.org"])
+      try Engine.check("router", paused.effective.router(upstream: 21001))
+      paused.mode = .tunnel
+      precondition(paused.effective.apps == prefs.apps && paused.effective.policy == .only)
+    }
+    print("Proxy switching, domain routing and TUN app rule restoration OK")
     for app in catalog { prefs.setApp(app.path, enabled: false) }
     precondition(prefs.apps.isEmpty)
     print(
@@ -228,6 +335,27 @@ import Foundation
     let all = lines.joined(separator: "\n")
     let (nodes, skip) = try Importer.parse(Data(all.utf8).base64EncodedString())
     guard skip == 0, nodes.count == lines.count else { throw Problem("Profile count failed") }
+    for core in ["xray", "sing-box"] {
+      let pool = nodes.filter { $0.core == core }
+      let ports = pool.indices.map { 24000 + $0 }
+      let config = try BatchPing.configuration(pool, ports: ports)
+      try Engine.check(Engine.backendName(pool[0]), config)
+      let tree = try JSONSerialization.jsonObject(with: config) as! JSON
+      let xray = core == "xray"
+      let routes = tree[xray ? "routing" : "route"] as! JSON
+      let rules = routes["rules"] as! [JSON]
+      let inputs = tree["inbounds"] as! [JSON]
+      let outputs = tree["outbounds"] as! [JSON]
+      for i in pool.indices {
+        precondition(inputs[i]["listen"] as? String == "127.0.0.1")
+        precondition(inputs[i][xray ? "port" : "listen_port"] as? Int == ports[i])
+        precondition(
+          rules[i][xray ? "inboundTag" : "inbound"] as? [String] == [inputs[i]["tag"] as! String])
+        precondition(
+          rules[i][xray ? "outboundTag" : "outbound"] as? String == outputs[i]["tag"] as? String)
+      }
+    }
+    print("Shared ping engines and per-profile route mapping OK")
     var errors = 0
     for (index, node) in nodes.enumerated() {
       do {

@@ -2,6 +2,65 @@ import Foundation
 
 private let strings: [String: [String]] = {
   let data = """
+    Automatic|Автоматически|自动
+    Groups|Группы|分组
+    Ping group|Пинг группы|测试本组
+    Rank all servers by latency|Сортировать все серверы по задержке|按延迟排列所有服务器
+    Press ⌘V to paste a subscription or server links.|Нажмите ⌘V, чтобы вставить подписку или ссылки на серверы.|按 ⌘V 粘贴订阅或服务器链接。
+    Paste a subscription, server links, Base64 or JSON.|Вставьте подписку, ссылки на серверы, Base64 или JSON.|粘贴订阅、服务器链接、Base64 或 JSON。
+    Copy a subscription, server link, Base64 or JSON first.|Сначала скопируйте подписку, ссылку на сервер, Base64 или JSON.|请先复制订阅、服务器链接、Base64 或 JSON。
+    Wait for the current operation to finish before importing.|Дождитесь окончания текущей операции перед импортом.|请等待当前操作完成后再导入。
+    Disconnect before replacing the active server.|Отключитесь перед заменой активного сервера.|请断开连接后再替换当前服务器。
+    Save or discard routing changes before importing.|Перед импортом сохраните или отмените изменения маршрутов.|导入前请保存或放弃分流更改。
+    Subscriptions|Подписки|订阅管理
+    Session traffic|Трафик за сеанс|本次流量
+    Traffic used|Использовано|已用流量
+    Remaining|Осталось|剩余流量
+    Days left|Дней осталось|剩余天数
+    Expires|Действует до|到期日
+    Updated|Обновлено|更新时间
+    Unlimited|Без лимита|不限
+    Expired|Истекла|已到期
+    Allowance|Лимит|总流量
+    Transfer rate|Скорость|传输速率
+    Refresh usage|Обновить данные|刷新用量
+    Quick switch|Быстрый выбор|快速切换
+    This provider did not report usage or expiry.|Провайдер не сообщил расход трафика или срок действия.|服务商未提供用量或到期时间。
+    Auto switch|Автосмена|自动切换
+    Change connection mode?|Изменить режим подключения?|更改连接模式？
+    This turns off the kill switch and allows direct traffic.|Защита от утечек отключится, прямой трафик будет разрешён.|这将关闭断网保护并允许直连。
+    App rules pause until you return to TUN. Without domain rules, all proxy requests use the server.|Правила приложений приостановятся до возврата в TUN. Без правил доменов все запросы к прокси пойдут через сервер.|应用规则将暂停，直至切回 TUN。没有域名规则时，所有代理请求都通过服务器。
+    App rules are paused. Switch to TUN to use them.|Правила приложений приостановлены. Включите TUN, чтобы их применить.|应用规则已暂停，切换到 TUN 即可启用。
+    Just now|Сейчас|刚刚
+    Proxy selected|Через прокси|代理所选
+    No active subscription|Нет активной подписки|没有正在使用的订阅
+    Active|Активна|正在使用
+    Remove subscription|Удалить подписку|删除订阅
+    Remove subscription?|Удалить подписку?|删除订阅？
+    This removes the group and its servers from Cove.|Группа и её серверы будут удалены из Cove.|这将从 Cove 移除该分组及其服务器。
+    The current connection will continue until you disconnect or switch servers.|Текущее соединение сохранится до отключения или смены сервера.|当前连接将保留至断开或切换服务器。
+    This server is connected for this session only.|Сервер подключён до конца сеанса.|此服务器仅在本次连接期间可用。
+    Check this server’s connection and retry.|Проверьте соединение с сервером и повторите попытку.|请检查服务器连接并重试。
+    Test via Cloudflare with a LibreSpeed fallback. Each attempt uses about 10 MB down and 3 MB up.|Тест через Cloudflare или резервный LibreSpeed. На попытку расходуется около 10 МБ на загрузку и 3 МБ на отдачу.|通过 Cloudflare 测速，备用服务为 LibreSpeed。每次尝试约下载 10 MB，上传 3 MB。
+    Retry ping|Повторить пинг|重新测试延迟
+    Retry ping to enable server tools.|Повторите пинг, чтобы включить проверки сервера.|重新测试延迟以启用服务器工具。
+    Hide unreachable|Скрыть недоступные|隐藏无响应服务器
+    No matching servers|Нет подходящих серверов|没有匹配的服务器
+    Show all servers|Показать все серверы|显示全部服务器
+    On|Вкл.|开
+    Off|Выкл.|关
+    Paste|Вставить|粘贴
+    Add Subscription|Добавить подписку|添加订阅
+    Open Subscriptions|Открыть подписки|打开订阅管理
+    No subscriptions|Нет подписок|暂无订阅
+    Servers from your active group will appear here.|Здесь появятся серверы активной группы.|当前组的服务器将显示在这里。
+    Paste anywhere in Cove|Вставляйте на любой вкладке Cove|在 Cove 的任意标签页粘贴
+    Press ⌘V outside a text field. Cove automatically recognizes subscription URLs, server links, Base64 and JSON.|Нажмите ⌘V вне текстового поля. Cove автоматически распознаёт ссылки на подписки и серверы, Base64 и JSON.|在文本框外按 ⌘V。Cove 会自动识别订阅地址、服务器链接、Base64 和 JSON。
+    Imported servers appear in Servers. Paste the same subscription URL again to refresh it.|Серверы появятся на вкладке «Серверы». Чтобы обновить подписку, вставьте её ссылку ещё раз.|导入后可在“服务器”中查看。再次粘贴同一订阅地址即可刷新订阅。
+    Traffic usage and days left appear here when your provider shares them.|Здесь появятся расход трафика и оставшиеся дни, если провайдер передаёт эти данные.|如果服务商提供流量用量和剩余天数，这些信息将显示在这里。
+    Dock icon|Значок в Dock|程序坞图标
+    White|Белый|白色
+    Dark|Тёмный|深色
     Home|Главная|主页
     Favorites|Избранное|收藏
     Add to Favorites|Добавить в избранное|添加到收藏
@@ -42,9 +101,6 @@ private let strings: [String: [String]] = {
     Exit IP|Выходной IP|出口 IP
     Downloaded|Получено|已下载
     Uploaded|Отправлено|已上传
-    Add server|Добавить сервер|添加服务器
-    Add a server|Добавьте сервер|添加服务器
-    Add servers|Добавить серверы|添加服务器
     Import a subscription or paste a server link.|Добавьте подписку или ссылку на сервер.|导入订阅或粘贴服务器链接。
     Preparing your connection…|Подготовка подключения…|正在准备连接…
     Press the power button to connect.|Нажмите кнопку питания для подключения.|点按电源按钮以连接。
@@ -124,13 +180,11 @@ private let strings: [String: [String]] = {
     Kill switch|Защита от утечек|断网保护
     Routing policy|Правило|分流策略
     Bypass|В обход|绕过代理
-    Proxy only|Через прокси|仅代理所选
+    Proxy only|Только прокси|仅代理
     Apps|Приложения|应用
     Domains|Домены|域名
-    Options|Параметры|选项
     Exceptions suspended|Исключения приостановлены|例外规则已暂停
     Your saved rules resume when the kill switch is off.|После отключения защиты сохранённые правила снова заработают.|关闭断网保护后，已保存的规则将恢复生效。
-    View options|Параметры|查看选项
     Disconnect to edit|Подождите…|请稍候…
     selected|выбрано|已选
     Revert|Сбросить|还原

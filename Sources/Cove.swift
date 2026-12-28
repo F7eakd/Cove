@@ -5,15 +5,17 @@ typealias LocalState<Value> = SwiftUI.State<Value>
 
 @main struct Cove: App {
   @AppStorage("language") var language = "en"
+  @AppStorage("dockIcon") private var dockIcon = CoveIcon.dark
   @StateObject private var model = Session()
   var body: some Scene {
     Window("Cove", id: "compact") {
       MainView().environmentObject(model).environment(\.locale, Locale(identifier: language)).id(
         language
       ).onAppear { model.firstLogin() }
+        .onChange(of: dockIcon, initial: true) { _, icon in NSApp.applicationIconImage = icon.image
+        }
         .frame(
-          minWidth: 410, idealWidth: 448, maxWidth: 700, minHeight: 456, idealHeight: 496,
-          maxHeight: 840
+          minWidth: 910, idealWidth: 1080, minHeight: 630, idealHeight: 720
         )
         .onReceive(
           NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
@@ -21,13 +23,45 @@ typealias LocalState<Value> = SwiftUI.State<Value>
           model.cancelSpeed()
           if let p = model.backend, p.isRunning { p.terminate() }
         }
-    }.defaultSize(width: 448, height: 496).windowResizability(.contentSize).windowToolbarStyle(
-      .unifiedCompact)
-    MenuBarExtra("Cove", systemImage: model.phase == .on ? "shield.lefthalf.filled" : "shield") {
+    }.defaultSize(width: 1080, height: 720).windowResizability(.contentMinSize).windowStyle(
+      .hiddenTitleBar)
+    MenuBarExtra {
       Controls().environmentObject(model).id(language)
+    } label: {
+      Image(nsImage: CoveIcon.menu(model.phase))
     }.menuBarExtraStyle(.window)
   }
 }
+// Scope the shortcut to Cove's main window. Editors keep native text paste.
+private struct PasteShortcut: NSViewRepresentable {
+  let action: () -> Void
+  final class Listener: NSView {
+    var monitor: Any?
+    var action: (() -> Void)?
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if let monitor {
+        NSEvent.removeMonitor(monitor)
+        self.monitor = nil
+      }
+      guard window != nil else { return }
+      monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        guard let self, let window = self.window, window.isKeyWindow,
+          window.attachedSheet == nil,
+          event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+          event.charactersIgnoringModifiers?.lowercased() == "v",
+          (window.firstResponder as? NSTextView)?.isEditable != true
+        else { return event }
+        if !event.isARepeat { self.action?() }
+        return nil
+      }
+    }
+    deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+  }
+  func makeNSView(context: Context) -> Listener { Listener() }
+  func updateNSView(_ view: Listener, context: Context) { view.action = action }
+}
+
 struct MainView: View {
   @EnvironmentObject var model: Session
   @Environment(\.accessibilityReduceMotion) private var reduce
@@ -49,67 +83,95 @@ struct MainView: View {
     destination = nil
   }
   var body: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 12) {
-        Picker(L("View"), selection: Binding(get: { model.tab }, set: navigate)) {
-          Text(L("Home")).tag(0)
-          Text(L("Servers")).tag(1)
-          Text(L("Routing")).tag(2)
-        }.labelsHidden().pickerStyle(.segmented).controlSize(.large)
-        Button {
-          model.settings = true
-        } label: {
-          Image(systemName: "gearshape").font(.title3)
-        }.buttonStyle(.plain).help(L("Settings"))
-        Button {
-          model.adding = true
-        } label: {
-          Image(systemName: "plus").fontWeight(.semibold).frame(width: 23, height: 24)
-        }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).help(L("Add servers"))
-          .accessibilityLabel(
-            L("Add servers")
-          ).keyboardShortcut("n").disabled(
-            !model.canEdit || model.speedID != nil || (model.tab == 2 && modified))
-      }.padding(.horizontal, 18).padding(.vertical, 10)
-      if let notice = model.connectionNotice {
-        HStack(spacing: 7) {
-          Image(
-            systemName: model.outage.incident
-              ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
-          )
-          .foregroundStyle(model.outage.incident ? Color.orange : .green)
-          Text(notice).font(.callout)
+    HStack(spacing: 0) {
+      Sidebar(navigate: navigate)
+      VStack(spacing: 0) {
+        HStack(spacing: 12) {
+          Text(L(["Home", "Servers", "Routing", "Subscriptions"][model.tab]))
+            .font(.system(size: 22, weight: .semibold))
           Spacer()
-          Button {
-            model.connectionNotice = nil
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-          }.buttonStyle(.plain)
-        }.padding(.horizontal, 18).padding(.bottom, 6)
-      }
-      if model.locked {
-        HStack {
-          Label(L("Firewall lock requested"), systemImage: "lock.shield")
-          Spacer()
-          Button(L("Release…")) { model.confirmUnlock = true }.disabled(!model.canEdit)
-        }.font(.callout).padding(.horizontal, 14).padding(.vertical, 7).background(
-          .orange.opacity(0.13))
-      }
-      SwiftUI.Group {
-        switch model.tab {
-        case 1: ServerList()
-        case 2: RouteEditor(rules: $model.draft, modified: modified, save: save)
-        default:
-          ViewThatFits(in: .vertical) {
-            Dashboard()
-            ScrollView { Dashboard() }
+          if model.tab == 3 {
+            Button {
+              model.pasteServers()
+            } label: {
+              HStack(spacing: 8) {
+                Label(L("Paste"), systemImage: "doc.on.clipboard")
+                Text("⌘V").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                  .padding(.horizontal, 5).padding(.vertical, 2)
+                  .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 5))
+              }.padding(.leading, 14).padding(.trailing, 9).frame(height: 32)
+                .background(.white.opacity(0.08), in: Capsule())
+            }.buttonStyle(.plain).disabled(!model.canManageGroups)
+            Button {
+              model.adding = true
+            } label: {
+              Label(L("Add Subscription"), systemImage: "plus").fontWeight(.semibold)
+                .padding(.horizontal, 14).frame(height: 32).foregroundStyle(.black).background(
+                  .white, in: Capsule())
+            }.buttonStyle(.plain).keyboardShortcut("n").disabled(!model.canManageGroups)
           }
+        }.padding(.horizontal, 20).frame(height: 68)
+        if model.importing && !model.adding {
+          HStack {
+            ProgressView().controlSize(.small)
+            Text(L("Updating…")).font(.callout)
+          }.padding(.bottom, 6)
         }
-      }.frame(maxWidth: .infinity, maxHeight: .infinity).transition(.opacity)
+        if let notice = model.connectionNotice {
+          HStack(spacing: 7) {
+            Image(
+              systemName: model.outage.incident
+                ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+            )
+            .foregroundStyle(model.outage.incident ? Color.orange : .green)
+            Text(notice).font(.callout)
+            Spacer()
+            Button {
+              model.connectionNotice = nil
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+            }.buttonStyle(.plain)
+          }.padding(.horizontal, 18).padding(.bottom, 6)
+        }
+        if model.locked {
+          HStack {
+            Label(L("Firewall lock requested"), systemImage: "lock.shield")
+            Spacer()
+            Button(L("Release…")) { model.confirmUnlock = true }.disabled(!model.canChangeRouting)
+          }.font(.callout).padding(.horizontal, 14).padding(.vertical, 7).background(
+            .orange.opacity(0.13))
+        }
+        SwiftUI.Group {
+          switch model.tab {
+          case 1: ServerList()
+          case 2: RouteEditor(rules: $model.draft, modified: modified, save: save)
+          case 3: SubscriptionList()
+          default: Dashboard()
+          }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).transition(.opacity)
+      }
     }
-    .background(.regularMaterial)
-    .animation(reduce ? nil : .easeOut(duration: 0.16), value: model.tab)
+    .preferredColorScheme(.dark)
+    .tint(Theme.lemon)
+    .background(PasteShortcut { model.pasteServers() })
+    .background(Theme.base)
+    .animation(reduce ? nil : .smooth(duration: 0.24), value: model.tab)
     .sheet(isPresented: $model.settings) { Preferences().environmentObject(model) }
+    .alert(
+      L(model.removal?.source == nil ? "Remove this group?" : "Remove subscription?"),
+      isPresented: Binding(get: { model.removal != nil }, set: { if !$0 { model.removal = nil } }),
+      presenting: model.removal
+    ) { group in
+      Button(L("Cancel"), role: .cancel) {}
+      Button(L("Remove"), role: .destructive) { model.remove(group) }
+    } message: { group in
+      Text(
+        group.title + "\n"
+          + L(
+            model.phase == .on && model.currentGroup?.id == group.id
+              ? "The current connection will continue until you disconnect or switch servers."
+              : "This removes the group and its servers from Cove."))
+    }
     .alert(L("Save routing changes?"), isPresented: $prompt) {
       Button(L("Save")) { save() }
       Button(L("Discard"), role: .destructive) {
@@ -130,10 +192,8 @@ struct MainView: View {
       Text(L(model.warning ?? ""))
     }
     .alert(L("Lock network traffic?"), isPresented: $model.confirmLock) {
-      Button(L("Cancel"), role: .cancel) {}
-      Button(L("Lock and connect")) {
-        if model.phase == .on { model.apply(confirmed: true) } else { model.start() }
-      }
+      Button(L("Cancel"), role: .cancel) { model.cancelLock() }
+      Button(L("Lock and connect")) { model.confirmEnableLock() }
     } message: {
       Text(
         L(
@@ -141,225 +201,212 @@ struct MainView: View {
         )
       )
     }
+    .alert(
+      L("Change connection mode?"),
+      isPresented: Binding(
+        get: { model.pendingMode != nil }, set: { if !$0 { model.pendingMode = nil } }),
+      presenting: model.pendingMode
+    ) { mode in
+      Button(L("Cancel"), role: .cancel) {}
+      Button(L(mode.title), role: model.locked || model.library.rules.locked ? .destructive : nil) {
+        model.switchMode(mode)
+      }
+    } message: { mode in
+      Text(
+        [
+          model.locked || model.library.rules.locked
+            ? L("This turns off the kill switch and allows direct traffic.") : "",
+          !model.library.rules.apps.isEmpty
+            ? L(
+              "App rules pause until you return to TUN. Without domain rules, all proxy requests use the server."
+            ) : "",
+          L(mode.description), model.phase == .on ? L("Applying will reconnect Cove.") : "",
+        ].filter { !$0.isEmpty }.joined(separator: " "))
+    }
     .alert(L("Allow direct traffic again?"), isPresented: $model.confirmUnlock) {
       Button(L("Cancel"), role: .cancel) {}
-      Button(L("Release lock")) { model.releaseLock() }
+      Button(L("Release lock")) { model.confirmDisableLock() }
     } message: {
       Text(L("This removes Cove’s firewall rules. Apps can use the regular internet connection."))
     }
   }
 }
-struct Dashboard: View {
-  @EnvironmentObject var model: Session
-  @Environment(\.accessibilityReduceMotion) private var reduce
-  @LocalState private var hover = false
-  var body: some View {
-    let active = model.phase == .on
-    let changing = model.phase == .starting || model.phase == .stopping
-    let server = model.library.server
-    let rules = model.library.rules
-    let tint: Color = active ? .mint : .blue
-    VStack(spacing: 6) {
-      Spacer(minLength: 0)
-      Button {
-        model.toggle()
-      } label: {
-        ZStack {
-          Circle().fill(tint.opacity(0.09)).frame(width: 106, height: 106)
-          Circle().stroke(tint.opacity(0.20), lineWidth: 1).frame(width: 94, height: 94)
-          Circle().fill(
-            LinearGradient(
-              colors: active
-                ? [.mint, .teal] : [Color(red: 0.19, green: 0.7, blue: 1), .blue, .indigo],
-              startPoint: .topLeading, endPoint: .bottomTrailing)
-          )
-          .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
-          .frame(width: 80, height: 80).shadow(color: tint.opacity(0.29), radius: 12, y: 6)
-          if changing {
-            ProgressView().colorScheme(.dark)
-          } else {
-            Image(systemName: server == nil ? "plus" : "power").font(
-              .system(size: 31, weight: .medium, design: .rounded)
-            ).foregroundStyle(.white)
-          }
-        }.contentShape(Circle()).scaleEffect(hover && !reduce ? 1.04 : 1)
-      }.buttonStyle(.plain).onHover { hover = $0 }.disabled(changing || model.busy)
-        .animation(reduce ? nil : .spring(duration: 0.25), value: hover)
-        .animation(reduce ? nil : .spring(duration: 0.35), value: active)
-        .accessibilityLabel(L(server == nil ? "Add server" : active ? "Disconnect" : "Connect"))
-      Text(L(server == nil ? "Add a server" : model.phase.rawValue)).font(
-        .system(size: 21, weight: .semibold, design: .rounded))
-      if active {
-        Text(model.started, style: .timer).fixedSize().monospacedDigit().foregroundStyle(.secondary)
-      } else {
-        Text(
-          L(
-            server == nil
-              ? "Import a subscription or paste a server link."
-              : changing ? "Preparing your connection…" : "Press the power button to connect."
-          )
-        ).foregroundStyle(.secondary).font(.callout)
-      }
-      Stats()
-      Spacer(minLength: 0)
-      VStack(spacing: 0) {
-        row("Server", server?.title ?? L("Add server"), "globe", .blue, 1)
-        Menu {
-          Modes()
-        } label: {
-          rowLabel(rules.mode.rawValue, nil, "point.3.connected.trianglepath.dotted", .indigo)
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).disabled(!model.editable)
-        row("Routing", rules.routingSummary, "arrow.triangle.branch", .teal, 2)
-      }.background(.background.opacity(0.75), in: RoundedRectangle(cornerRadius: 15))
-      if rules.mode != .tunnel {
-        HStack(spacing: 5) {
-          Text("127.0.0.1:\(rules.port.formatted(.number.grouping(.never)))").font(
-            .system(.caption, design: .monospaced)
-          ).textSelection(.enabled)
-          Button {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString("127.0.0.1:\(rules.port)", forType: .string)
-          } label: {
-            Image(systemName: "doc.on.doc")
-          }.buttonStyle(.plain).help(L("Copy proxy address"))
-        }.foregroundStyle(.secondary)
-      }
-      Text(buildLabel).font(.caption2).foregroundStyle(.secondary)
-    }.padding(.horizontal, 20).padding(.bottom, 9)
-      .background(
-        RadialGradient(
-          colors: [tint.opacity(0.12), .clear], center: UnitPoint(x: 0.5, y: 0.24), startRadius: 0,
-          endRadius: 208))
-  }
-  func row(_ label: String, _ value: String, _ icon: String, _ color: Color, _ tab: Int)
-    -> some View
-  {
-    Button {
-      if tab == 1 && model.library.groups.isEmpty { model.adding = true } else { model.tab = tab }
-    } label: {
-      rowLabel(label, value, icon, color)
-    }.buttonStyle(.plain)
-  }
-  func rowLabel(_ label: String, _ value: String?, _ icon: String, _ color: Color) -> some View {
-    HStack(spacing: 10) {
-      Image(systemName: icon).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
-        .frame(width: 25, height: 25).background(
-          color.gradient, in: RoundedRectangle(cornerRadius: 7))
-      Text(L(label)).fixedSize()
-      Spacer(minLength: 8)
-      if let value {
-        Text(value).lineLimit(1).minimumScaleFactor(label == "Routing" ? 0.8 : 1).truncationMode(
-          .middle
-        ).foregroundStyle(.secondary).help(value)
-      }
-      Image(systemName: value == nil ? "chevron.up.chevron.down" : "chevron.right").font(
-        .caption.weight(.semibold)
-      ).foregroundStyle(
-        .tertiary)
-    }.padding(.horizontal, 13).frame(height: 38).contentShape(Rectangle())
-  }
-}
 struct ServerList: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @EnvironmentObject var model: Session
   @LocalState private var search = ""
-  @LocalState private var removal: Group?
+  @FocusState private var listFocused: Bool
+  @LocalState private var hideFailed = false
+  private func filtered(_ nodes: [Server]) -> [Server] {
+    let visible = hideFailed ? nodes.filter { !model.unreachable($0) } : nodes
+    guard !search.isEmpty else { return visible }
+    return visible.filter {
+      ($0.title + " " + $0.host + " " + $0.kind + " "
+        + (model.results[$0.id]?.ip ?? "")).localizedCaseInsensitiveContains(search)
+    }
+  }
+  private func grid(_ nodes: [Server], group: Group?) -> some View {
+    LazyVGrid(
+      columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 2),
+      spacing: 6
+    ) {
+      ForEach(nodes) { node in
+        ServerCard(node: node, group: group)
+          .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.97)))
+      }
+    }
+    .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: nodes.map(\.id))
+  }
+  private func pingButton(_ group: Group?) -> some View {
+    let running = model.batch == (group?.id ?? model.allServersID)
+    let primary = group == nil
+    return Button {
+      model.pingAll(group)
+    } label: {
+      HStack(spacing: 6) {
+        Image(systemName: running ? "stop.circle.fill" : "waveform.path.ecg")
+        if running {
+          Text("\(model.progress)/\(model.total)").monospacedDigit().contentTransition(
+            .numericText())
+        } else {
+          Text(L(primary ? "Ping All" : "Ping group"))
+        }
+      }.font(.system(size: primary ? 13 : 12, weight: .semibold))
+        .foregroundStyle(primary ? Color.black : Theme.lemon)
+        .padding(.horizontal, primary ? 16 : 11).frame(height: primary ? 34 : 28)
+        .background(primary ? Theme.lemon : Theme.lemon.opacity(0.10), in: Capsule())
+        .contentShape(Capsule())
+    }.fixedSize().buttonStyle(.plain)
+      .opacity(!running && (!model.canPingGroup || group?.servers.isEmpty == true) ? 0.42 : 1)
+      .help(
+        L(
+          running
+            ? "Stop after current tests"
+            : model.locked
+              ? "Firewall lock restricts tests to the active server."
+              : group == nil ? "Rank all servers by latency" : "Test every server in this group")
+      )
+      .disabled(!running && (!model.canPingGroup || group?.servers.isEmpty == true))
+  }
   var body: some View {
     VStack {
       if model.library.groups.isEmpty {
         ContentUnavailableView {
           Label(L("No servers"), systemImage: "globe")
         } description: {
-          Text(L("Import a subscription or paste an exported configuration."))
+          Text(L("Press ⌘V to paste a subscription or server links."))
         } actions: {
-          Button(L("Add servers")) { model.adding = true }.buttonStyle(.borderedProminent)
+          Button(L("Open Subscriptions")) { model.tab = 3 }.buttonStyle(.borderedProminent)
         }
       } else {
-        TextField(L("Search servers"), text: $search).textFieldStyle(.roundedBorder).padding(
-          .horizontal, 18)
-        ScrollView {
-          LazyVStack(spacing: 9) {
-            ForEach(model.sections) { section in
-              let folded = model.library.collapsedSections?.contains(section.id) == true
-              let nodes = section.nodes.filter {
-                search.isEmpty
-                  || ($0.title + " " + $0.host + " " + $0.kind + " "
-                    + (model.results[$0.id]?.ip ?? "")).localizedCaseInsensitiveContains(search)
+        HStack(spacing: 10) {
+          HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(L("Search servers"), text: $search).textFieldStyle(.plain).font(.body)
+            if !search.isEmpty {
+              Button {
+                search = ""
+              } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
               }
-              if search.isEmpty || !nodes.isEmpty {
-                HStack(spacing: 7) {
-                  SectionTitle(section: section, searching: !search.isEmpty, count: nodes.count)
-                  if let group = section.group {
-                    if group.skipped > 0 {
-                      Text(String(group.skipped) + " " + L("skipped")).foregroundStyle(.orange)
-                    }
-                    Spacer()
-                    Button {
-                      model.pingAll(group)
-                    } label: {
-                      if model.batch == group.id {
-                        Label("\(model.progress)/\(model.total)", systemImage: "stop.circle")
-                      } else {
-                        Label(L("Ping All"), systemImage: "waveform.path.ecg")
+              .buttonStyle(.plain).help(L("Clear search"))
+            }
+          }.padding(.horizontal, 13).frame(height: 34)
+            .background(Theme.panel, in: Capsule())
+          Button {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) { hideFailed.toggle() }
+          } label: {
+            Label(
+              L("Hide unreachable"),
+              systemImage: hideFailed
+                ? "checkmark.circle.fill" : "line.3.horizontal.decrease.circle"
+            )
+            .font(.callout.weight(.medium)).foregroundStyle(
+              hideFailed ? Theme.lemon : Color.white.opacity(0.8)
+            )
+            .padding(.horizontal, 13).frame(height: 34)
+            .background(hideFailed ? Theme.lemon.opacity(0.12) : Theme.panel, in: Capsule())
+          }.buttonStyle(.plain).accessibilityValue(L(hideFailed ? "On" : "Off"))
+          pingButton(nil)
+        }.padding(.horizontal, 18)
+        ScrollViewReader { reader in
+          ScrollView {
+            LazyVStack(spacing: 4) {
+              Color.clear.frame(height: 0).id("top")
+              let sections = model.sections.map {
+                ServerSection(group: $0.group, nodes: filtered($0.nodes))
+              }
+              if (!search.isEmpty || hideFailed) && sections.allSatisfy({ $0.nodes.isEmpty }) {
+                ContentUnavailableView {
+                  Label(L("No matching servers"), systemImage: "magnifyingglass")
+                } actions: {
+                  Button(L("Show all servers")) {
+                    search = ""
+                    hideFailed = false
+                  }
+                }.padding(.top, 48)
+              }
+              ForEach(sections) { section in
+                let folded = model.library.collapsedSections?.contains(section.id) == true
+                let nodes = section.nodes
+                if (search.isEmpty && !hideFailed) || !nodes.isEmpty {
+                  HStack(spacing: 7) {
+                    SectionTitle(section: section, searching: !search.isEmpty, count: nodes.count)
+                    if let group = section.group {
+                      if group.skipped > 0 {
+                        Text(String(group.skipped) + " " + L("skipped")).foregroundStyle(.orange)
                       }
-                    }.fixedSize().help(
-                      L(
-                        model.batch == group.id
-                          ? "Stop after current tests"
-                          : model.locked
-                            ? "Firewall lock restricts tests to the active server."
-                            : "Test every server in this group")
-                    )
-                    .disabled(
-                      model.batch != group.id
-                        && (model.scanning || model.speedID != nil || model.batch != nil
-                          || !model.editable
-                          || model.locked
-                          || group.servers.isEmpty || !model.probing.isEmpty
-                          || !model.checking.isEmpty)
-                    )
-                    if let src = group.source {
+                      Spacer()
+                      pingButton(group)
+                      if let src = group.source {
+                        Button {
+                          model.add(src, name: group.name, mode: .subscription, replace: group)
+                        } label: {
+                          Image(systemName: "arrow.clockwise").foregroundStyle(.white.opacity(0.8))
+                            .frame(width: 28, height: 28).background(
+                              .white.opacity(0.07), in: Circle())
+                        }.fixedSize().help(L("Refresh")).disabled(
+                          !model.canManageGroups)
+                      }
                       Button {
-                        model.add(src, name: group.name, remote: true, replace: group)
+                        model.removal = group
                       } label: {
-                        Label(L("Refresh"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                      }.fixedSize().help(L("Refresh")).disabled(
-                        !model.canEdit || model.batch != nil || model.speedID != nil)
+                        Image(systemName: "trash").foregroundStyle(ServerColor.coral)
+                          .frame(width: 28, height: 28).background(.red.opacity(0.10), in: Circle())
+                      }.help(L("Remove group")).disabled(
+                        !model.canManageGroups)
                     }
-                    Button {
-                      removal = group
-                    } label: {
-                      Image(systemName: "trash")
-                    }.help(L("Remove group")).disabled(
-                      !model.canEdit || model.batch != nil || model.speedID != nil)
-                  }
-                }.buttonStyle(.borderless).padding(.top, 5)
-                if !folded || !search.isEmpty {
-                  if nodes.isEmpty && section.group?.servers.isEmpty == false {
-                    Text(L("All servers are in Favorites.")).font(.caption).foregroundStyle(
-                      .secondary)
-                  }
-                  ForEach(nodes) { node in
-                    ServerCard(node: node)
+                  }.buttonStyle(.plain).padding(.top, 9).padding(.bottom, 3).id(section.id)
+                  if !folded || !search.isEmpty {
+                    if nodes.isEmpty && section.group?.servers.isEmpty == false {
+                      Text(L("All servers are in Favorites.")).font(.caption).foregroundStyle(
+                        .secondary)
+                    }
+                    grid(nodes, group: section.group)
                   }
                 }
               }
             }
-          }.padding(.horizontal, 17).padding(.bottom, 12)
-        }
-        if !model.canEdit {
-          Text(L(model.busy ? "Updating…" : "Disconnect to import or remove servers.")).font(
-            .caption
-          ).foregroundStyle(.secondary).padding(.bottom, 7)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: model.rankRevision)
+            .padding(.horizontal, 17).padding(.bottom, 12)
+          }
+          .focusable().focusEffectDisabled().focused($listFocused).defaultFocus($listFocused, true)
+          .onChange(of: model.importedID) { _, id in
+            guard let id else { return }
+            search = ""
+            hideFailed = false
+            model.importedID = nil
+            DispatchQueue.main.async { reader.scrollTo(id.uuidString, anchor: .top) }
+          }
+          .onChange(of: model.batch) { _, current in
+            guard let current else { return }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) {
+              reader.scrollTo(
+                current == model.allServersID ? "top" : current.uuidString, anchor: .top)
+            }
+          }
         }
       }
-    }.alert(
-      L("Remove this group?"),
-      isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } })
-    ) {
-      Button(L("Cancel"), role: .cancel) {}
-      Button(L("Remove"), role: .destructive) { if let g = removal { model.remove(g) } }
-    } message: {
-      Text(L(removal?.title ?? ""))
     }
   }
 }
@@ -367,55 +414,59 @@ struct ImportView: View {
   @EnvironmentObject var model: Session
   @LocalState private var name = ""
   @LocalState private var input = ""
-  @LocalState private var subscription = true
+  @LocalState private var mode = ImportMode.automatic
+  @FocusState private var editing: Bool
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text(L("Add servers")).font(.title2.bold())
-      Picker(L("Source"), selection: $subscription) {
-        Text(L("Subscription")).tag(true)
-        Text(L("Paste configuration")).tag(false)
-      }.labelsHidden().pickerStyle(.segmented).onChange(of: subscription) { input = "" }
+    VStack(alignment: .leading, spacing: 12) {
+      Text(L("Add Subscription")).font(.title2.bold())
+      Picker(L("Source"), selection: $mode) {
+        Text(L("Automatic")).tag(ImportMode.automatic)
+        Text(L("Subscription")).tag(ImportMode.subscription)
+        Text(L("Paste configuration")).tag(ImportMode.configuration)
+      }.labelsHidden().pickerStyle(.menu)
       TextField(L("Group name (optional)"), text: $name)
-      if subscription {
-        SecureField(L("HTTPS subscription or happ://add/ link"), text: $input)
-        Text(
-          L(
-            "Happ compatibility uses a random device ID per provider. It may count as a new device."
-          )
-        ).font(.caption).foregroundStyle(.secondary)
-      } else {
-        TextEditor(text: $input).font(.system(.body, design: .monospaced)).frame(height: 130)
-          .border(.quaternary)
-        Text(
-          L(
-            "Paste links, Base64 or JSON. Cove imports individual outbounds and uses its own routing rules."
-          )
-        ).foregroundStyle(.secondary)
-      }
-      if let warning = model.warning { Text(L(warning)).foregroundStyle(.red) }
+      TextEditor(text: $input).font(.system(.body, design: .monospaced)).frame(height: 106)
+        .border(.quaternary).focused($editing).onAppear { editing = true }
+      Text(
+        L(
+          mode.isSubscription(input)
+            ? "Happ compatibility uses a random device ID per provider. It may count as a new device."
+            : "Paste a subscription, server links, Base64 or JSON.")
+      )
+      .font(.caption).foregroundStyle(.secondary)
       HStack {
-        if !subscription {
-          Button(L("Choose file…")) {
-            let panel = NSOpenPanel()
-            if panel.runModal() == .OK, let url = panel.url {
-              do { input = try String(contentsOf: url, encoding: .utf8) } catch {
-                model.warning = "Choose a UTF-8 text or JSON file."
-              }
+        Button(L("Choose file…")) {
+          let panel = NSOpenPanel()
+          if panel.runModal() == .OK, let url = panel.url {
+            do { input = try String(contentsOf: url, encoding: .utf8) } catch {
+              model.warning = "Choose a UTF-8 text or JSON file."
             }
           }
         }
         Spacer()
-        if model.busy { ProgressView().controlSize(.small) }
+        if model.importing { ProgressView().controlSize(.small) }
         Button(L("Cancel")) {
           model.warning = nil
           model.adding = false
         }.keyboardShortcut(.cancelAction)
         Button(L("Import")) {
           model.warning = nil
-          model.add(input, name: name, remote: subscription)
+          model.add(input, name: name, mode: mode)
         }.keyboardShortcut(.defaultAction).disabled(input.isEmpty)
       }
-    }.disabled(model.busy).interactiveDismissDisabled(model.busy).padding(24).frame(width: 390)
+    }.disabled(model.importing).interactiveDismissDisabled(model.importing).padding(24).frame(
+      width: 390
+    )
+    .alert(
+      L("Add Subscription"),
+      isPresented: Binding(
+        get: { model.warning != nil },
+        set: { if !$0 { model.warning = nil } })
+    ) {
+      Button(L("OK")) { model.warning = nil }
+    } message: {
+      Text(L(model.warning ?? ""))
+    }
   }
 }
 struct RouteEditor: View {
@@ -435,26 +486,30 @@ struct RouteEditor: View {
         Menu {
           Modes()
         } label: {
-          Label(L(rules.mode.rawValue), systemImage: "network")
-        }.fixedSize().disabled(!model.editable)
+          Label(L(rules.mode.title), systemImage: "network")
+        }.fixedSize().disabled(!model.canChangeRouting)
+        if rules.mode != .tunnel {
+          Text(L("Local port")).foregroundStyle(.secondary)
+          TextField(L("Local port"), value: $rules.port, format: .number.grouping(.never))
+            .labelsHidden().frame(width: 75).disabled(!model.editable)
+        }
         Spacer()
         if rules.locked {
           Label(L("Kill switch"), systemImage: "lock.fill").foregroundStyle(.secondary)
         } else {
           Picker(L("Routing policy"), selection: $rules.policy) {
             Text(L("Bypass")).tag(Policy.bypass)
-            Text(L("Proxy only")).tag(Policy.only)
-          }.labelsHidden().pickerStyle(.segmented).frame(width: 190).disabled(!model.editable)
+            Text(L("Proxy selected")).tag(Policy.only)
+          }.labelsHidden().pickerStyle(.segmented).frame(width: 234).disabled(!model.editable)
         }
       }.padding(.horizontal, 18)
       HStack(spacing: 18) {
         sectionButton(L("Apps"), rules.apps.count, 0)
         sectionButton(L("Domains"), rules.terms.count, 1)
-        sectionButton(L("Options"), 0, 2)
         Spacer()
       }.padding(.horizontal, 20)
         .overlay(alignment: .bottom) { Divider() }
-      if rules.locked && section != 2 {
+      if rules.locked {
         VStack(spacing: 10) {
           Image(systemName: "lock.shield").font(.largeTitle).foregroundStyle(.tint)
           Text(L("Exceptions suspended")).font(.headline)
@@ -462,14 +517,11 @@ struct RouteEditor: View {
             .secondary
           )
           .multilineTextAlignment(.center)
-          Button(L("View options")) { section = 2 }
         }.padding().frame(maxHeight: .infinity)
       } else if section == 0 {
         appList
-      } else if section == 1 {
-        domains
       } else {
-        options
+        domains
       }
       Divider()
       HStack {
@@ -513,9 +565,9 @@ struct RouteEditor: View {
         if count > 0 {
           Text(String(count)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
-      }.frame(height: 32).foregroundStyle(section == index ? Color.accentColor : Color.secondary)
+      }.frame(height: 32).foregroundStyle(section == index ? Theme.lemon : Color.secondary)
         .overlay(alignment: .bottom) {
-          if section == index { Capsule().fill(Color.accentColor).frame(height: 2) }
+          if section == index { Capsule().fill(Theme.lemon).frame(height: 2) }
         }
     }.buttonStyle(.plain)
   }
@@ -538,7 +590,9 @@ struct RouteEditor: View {
     Text(
       L(
         rules.mode != .tunnel
-          ? "Turning on an app selects TUN mode."
+          ? (rules.apps.isEmpty
+            ? "Turning on an app selects TUN mode."
+            : "App rules are paused. Switch to TUN to use them.")
           : rules.policy == .bypass
             ? "Selected apps connect directly." : "Only selected apps and domains use the proxy."
       )
@@ -596,34 +650,7 @@ struct RouteEditor: View {
       ).foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
     }.padding(.horizontal, 18)
   }
-  var options: some View {
-    Form {
-      Section {
-        if rules.mode == .tunnel {
-          Toggle(L("Kill switch"), isOn: $rules.locked)
-          Text(
-            L(
-              rules.locked
-                ? "Exceptions are suspended. Uses Cloudflare DNS through the proxy and requires a numeric server IP. Release the firewall lock separately after disconnecting."
-                : "Full routing uses Cloudflare DNS over the proxy. Selective routing uses the system resolver."
-            )
-          ).foregroundStyle(.secondary)
-        } else {
-          TextField(L("Local port"), value: $rules.port, format: .number.grouping(.never))
-          Text(L(rules.mode.description)).foregroundStyle(.secondary)
-        }
-      }
-      if !rules.locked {
-        Section {
-          Toggle(L("Bypass local networks"), isOn: $rules.local)
-          if !rules.apps.isEmpty {
-            Text(L("App rules require TUN. Turn off all app switches to change modes."))
-              .foregroundStyle(.secondary)
-          }
-        }
-      }
-    }.formStyle(.grouped).toggleStyle(.switch).disabled(!model.editable)
-  }
+
 }
 struct AppSwitch: View {
   let app: InstalledApp

@@ -43,6 +43,32 @@ func ready(_ rules: Rules) -> Bool {
   }
   @Published var library = Library()
   private(set) var sections: [ServerSection] = []
+  let allServersID = UUID()
+  // Keep an already running transport alive if its source is removed.
+  // Never serialize the removed profile back into the library.
+  @Published var sessionOnlyServer: Server?
+  @Published var removal: Group?
+  var currentServer: Server? { sessionOnlyServer ?? library.server }
+  var currentID: String? { sessionOnlyServer?.id ?? library.selected }
+  var currentGroup: Group? { sessionOnlyServer == nil ? library.selectedGroup : nil }
+  @Published var importedID: UUID?
+  @Published private(set) var rankRevision = 0
+  private var rankUpdate: Task<Void, Never>?
+  private func rankTime(_ id: String) -> Int? {
+    if batch != nil && probing.contains(id) { return Int.max - 1 }
+    return results[id]?.latency
+  }
+  private func rebuildSections(_ value: Library) {
+    sections = value.sections.map { section in
+      guard !results.isEmpty else { return section }
+      return ServerSection(
+        group: section.group, nodes: section.nodes.fastestFirst(rankTime))
+    }
+  }
+  func syncRanking() {
+    rebuildSections(library)
+    rankRevision += 1
+  }
   func star(_ node: Server) {
     var next = library
     next.toggleFavorite(node.id)
@@ -66,6 +92,10 @@ func ready(_ rules: Rules) -> Bool {
   @Published var started = Date()
   @Published var tab = 0
   @Published var adding = false
+  @Published var importing = false
+  var canImport: Bool { editable && !importing && speedID == nil && batch == nil }
+  @Published var pendingMode: Mode?
+  private var pendingLock: Rules?
   @Published var confirmLock = false
   @Published var confirmUnlock = false
   @Published var draft = Rules()
@@ -137,7 +167,7 @@ func ready(_ rules: Rules) -> Bool {
     }
     do {
       try Vault.save(candidate)
-      sections = candidate.sections
+      rebuildSections(candidate)
       library = candidate
       return true
     } catch {
@@ -145,8 +175,11 @@ func ready(_ rules: Rules) -> Bool {
       return false
     }
   }
-  func choose(_ s: Server) {
-    guard editable, library.selected != s.id else { return }
+  func choose(_ s: Server, in group: Group? = nil) {
+    let changed = currentID != s.id
+    guard editable, changed || (group != nil && currentGroup?.id != group?.id) else {
+      return
+    }
     if library.rules.locked, phase == .on {
       do { _ = try Endpoint(s) } catch {
         warning = error.localizedDescription
@@ -154,38 +187,105 @@ func ready(_ rules: Rules) -> Bool {
       }
     }
     var next = library
-    next.selected = s.id
-    if save(next), phase == .on { stop(reconnect: true) }
+    next.select(s, in: group)
+    guard save(next) else { return }
+    sessionOnlyServer = nil
+    if changed, phase == .on { stop(reconnect: true) }
+  }
+  var canManageGroups: Bool { canImport && !scanning && refreshingPlan == nil }
+  private func saveGroups(_ next: Library) -> Bool {
+    let active = phase == .on ? currentServer : nil
+    guard save(next) else { return false }
+    if let active {
+      sessionOnlyServer = active.id == next.selected ? nil : active
+    }
+    return true
   }
   func remove(_ group: Group) {
-    guard speedID == nil else { return }
+    guard canManageGroups, library.groups.contains(where: { $0.id == group.id }) else { return }
     var next = library
-    next.groups.removeAll { $0.id == group.id }
-    next.prunePreferences()
-    if next.server == nil {
-      next.selected = next.groups.lazy.compactMap { $0.servers.first?.id }.first
-    }
-    save(next)
+    next.removeGroup(group.id)
+    _ = saveGroups(next)
   }
-  func add(_ input: String, name: String, remote: Bool, replace: Group? = nil) {
-    guard canEdit, speedID == nil else { return }
-    busy = true
+  @Published var refreshingPlan: UUID?
+  func updateUsage(_ group: Group) {
+    guard refreshingPlan == nil, !importing, let source = group.source,
+      let url = URL(string: source)
+    else { return }
+    refreshingPlan = group.id
     Task {
-      defer { busy = false }
+      defer { refreshingPlan = nil }
+      do {
+        let usage = try await Subscription.usage(url)
+        var next = library
+        guard
+          let i = next.groups.firstIndex(where: { $0.id == group.id && $0.updated == group.updated }
+          )
+        else { return }
+        next.groups[i].usage = usage
+        save(next)
+      } catch {
+        warning =
+          (error as? Problem)?.message
+          ?? "Subscription download failed. Check connectivity and provider access."
+      }
+    }
+  }
+  func pasteServers() {
+    guard let input = NSPasteboard.general.string(forType: .string) else {
+      warning = "Copy a subscription, server link, Base64 or JSON first."
+      return
+    }
+    add(input)
+  }
+  func add(_ input: String, name: String = "", mode: ImportMode = .automatic, replace: Group? = nil)
+  {
+    guard canManageGroups else {
+      warning = "Wait for the current operation to finish before importing."
+      return
+    }
+    guard tab != 2 || !modified else {
+      warning = "Save or discard routing changes before importing."
+      return
+    }
+    let remote = mode.isSubscription(input)
+    importing = true
+    Task {
+      defer { importing = false }
       do {
         var group = try await importGroup(input, name: name, subscription: remote)
+        guard editable, tab != 2 || !modified else {
+          warning = "Wait for the current operation to finish before importing."
+          return
+        }
         var next = library
-        if let old = replace, let i = next.groups.firstIndex(where: { $0.id == old.id }) {
+        // Pin the old selection before inserting another feed with identical profiles.
+        next.selectedGroupID = library.selectedGroup?.id
+        let existing =
+          replace
+          ?? next.groups.first {
+            if let source = group.source { return $0.source == source }
+            return $0.source == nil && $0.servers.map(\.id) == group.servers.map(\.id)
+          }
+        if let old = existing, let i = next.groups.firstIndex(where: { $0.id == old.id }) {
+          if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { group.name = old.name }
           group.id = old.id
           next.refresh(group, at: i)
         } else {
-          next.groups.append(group)
+          next.groups.insert(group, at: 0)
         }
-        if next.server == nil { next.selected = group.servers.first?.id }
-        save(next)
-        if library.groups.contains(where: { $0.id == group.id }) {
+        if next.server == nil, let first = group.servers.first { next.select(first, in: group) }
+        if replace == nil { next.collapsedSections?.remove(group.id.uuidString) }
+        if let retained = sessionOnlyServer, group.servers.contains(where: { $0.id == retained.id })
+        {
+          next.select(retained, in: group)
+        }
+        if saveGroups(next) {
+          if replace == nil {
+            importedID = tab == 1 ? group.id : nil
+          }
           adding = false
-          tab = 1
+          if replace == nil { tab = 1 }
         }
       } catch {
         warning =
@@ -202,8 +302,8 @@ func ready(_ rules: Rules) -> Bool {
       return
     }
     guard canEdit else { return }
-    if library.server == nil {
-      adding = true
+    if currentServer == nil {
+      tab = 3
       return
     }
     if modified {
@@ -222,8 +322,19 @@ func ready(_ rules: Rules) -> Bool {
       }
     }
   }
+  private func checkSystemProxy() throws {
+    let settings = SCDynamicStoreCopyProxies(nil) as? JSON ?? [:]
+    let flags = [
+      "HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable",
+      "ProxyAutoDiscoveryEnable",
+    ]
+    guard !flags.contains(where: { (settings[$0] as? NSNumber)?.boolValue == true }) else {
+      throw Problem(
+        "An existing system proxy is enabled. Turn it off first or choose Local proxy.")
+    }
+  }
   func start() {
-    guard canEdit, let server = library.server else { return }
+    guard canEdit, let server = currentServer else { return }
     let rules = library.rules.effective
     serial += 1
     let token = serial
@@ -236,17 +347,7 @@ func ready(_ rules: Rules) -> Bool {
         guard !Shield.armed || rules.locked else {
           throw Problem("Release the kill switch before starting a split route.")
         }
-        if rules.mode == .system {
-          let settings = SCDynamicStoreCopyProxies(nil) as? JSON ?? [:]
-          let flags = [
-            "HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable",
-            "ProxyAutoDiscoveryEnable",
-          ]
-          guard !flags.contains(where: { (settings[$0] as? NSNumber)?.boolValue == true }) else {
-            throw Problem(
-              "An existing system proxy is enabled. Turn it off first or choose Local proxy.")
-          }
-        }
+        if rules.mode == .system { try checkSystemProxy() }
         if rules.mode == .tunnel {
           guard !tunnelUp(), !rules.locked || if_nametoindex("utun87") == 0 else {
             throw Problem("The virtual interface is in use. Disconnect the previous session first.")
@@ -336,7 +437,7 @@ func ready(_ rules: Rules) -> Bool {
       }
     }
   }
-  func stop(reconnect: Bool = false, automatic: Bool = false) {
+  func stop(reconnect: Bool = false, automatic: Bool = false, afterStop: (() -> Void)? = nil) {
     resetMonitor(keepIncident: automatic)
     upstream = nil
     meter = nil
@@ -361,35 +462,45 @@ func ready(_ rules: Rules) -> Bool {
       await pending?.value
       draining = false
       locked = Shield.armed
+      if !reconnect && afterStop == nil { sessionOnlyServer = nil }
       phase = .off
       if reconnect { start() }
+      afterStop?()
     }
   }
-  func releaseLock() {
+  private func unlockFirewall() async throws {
+    if TunnelClient.installed {
+      let message = try JSONEncoder().encode(TunnelRequest.unlock)
+      if await TunnelClient.call(message) == 0 || !Shield.armed { return }
+    }
+    // A lock can predate the helper, including after an app update.
+    try await Task.detached {
+      let p = try Engine.authorize(Shield.unlock)
+      p.waitUntilExit()
+      guard p.terminationStatus == 0 else {
+        throw Problem("Unlock failed or was cancelled. Check the firewall before reconnecting.")
+      }
+    }.value
+  }
+  private func releaseLock(then candidate: Rules, reconnect: Bool = false) {
     guard canEdit else { return }
     busy = true
     Task {
-      defer {
+      do {
+        try await unlockFirewall()
+        guard !Shield.armed else {
+          throw Problem("Unlock failed or was cancelled. Check the firewall before reconnecting.")
+        }
+        busy = false
+        locked = false
+        commitRules(candidate, confirmed: true)
+        if reconnect, library.rules == candidate { start() } else { sessionOnlyServer = nil }
+      } catch {
         busy = false
         locked = Shield.armed
+        sessionOnlyServer = nil
+        warning = error.localizedDescription
       }
-      do {
-        if TunnelClient.installed {
-          let message = try JSONEncoder().encode(TunnelRequest.unlock)
-          if await TunnelClient.call(message) == 0 || !Shield.armed { return }
-        }
-        do {
-          // A lock can predate the helper, including after an app update.
-          try await Task.detached {
-            let p = try Engine.authorize(Shield.unlock)
-            p.waitUntilExit()
-            guard p.terminationStatus == 0 else {
-              throw Problem(
-                "Unlock failed or was cancelled. Check the firewall before reconnecting.")
-            }
-          }.value
-        }
-      } catch { warning = error.localizedDescription }
     }
   }
 }
@@ -424,15 +535,80 @@ extension Session {
     UserDefaults.standard.set(true, forKey: "loginConfigured")
     if SMAppService.mainApp.status == .notRegistered { setLogin(true) }
   }
-  var requiresTunnel: Bool {
-    locked || library.rules.locked || !library.rules.apps.isEmpty || draft.locked
-      || !draft.apps.isEmpty
-  }
+  var canChangeRouting: Bool { editable && !modified }
   func selectMode(_ mode: Mode) {
-    guard editable, mode == .tunnel || !requiresTunnel, mode != library.rules.mode else { return }
+    guard canChangeRouting, mode != library.rules.mode else { return }
+    if mode != .tunnel
+      && (locked || library.rules.locked
+        || (library.rules.mode == .tunnel && !library.rules.apps.isEmpty))
+    {
+      pendingMode = mode
+      return
+    }
+    switchMode(mode)
+  }
+  func switchMode(_ mode: Mode) {
+    guard canChangeRouting else { return }
     var candidate = library.rules
     candidate.mode = mode
-    commitRules(candidate, confirmed: false)
+    if mode != .tunnel { candidate.locked = false }
+    applySidebar(candidate)
+  }
+  func setBypass(_ enabled: Bool) {
+    guard canChangeRouting, !locked, !library.rules.locked else { return }
+    var candidate = library.rules
+    candidate.local = enabled
+    applySidebar(candidate)
+  }
+  func setKillSwitch(_ enabled: Bool) {
+    guard canChangeRouting else { return }
+    if !enabled && locked {
+      confirmUnlock = true
+      return
+    }
+    var candidate = library.rules
+    candidate.locked = enabled
+    if enabled { candidate.mode = .tunnel }
+    applySidebar(candidate)
+  }
+  func confirmDisableLock() {
+    var candidate = library.rules
+    candidate.locked = false
+    applySidebar(candidate)
+  }
+  private func applySidebar(_ candidate: Rules) {
+    if phase == .on, candidate.mode == .system, library.rules.mode != .system {
+      do { try checkSystemProxy() } catch {
+        warning = error.localizedDescription
+        return
+      }
+    }
+    if locked && !candidate.locked {
+      do {
+        try candidate.effective.validate()
+        _ = try candidate.effective.destinationRules("direct")
+        if candidate.mode != .tunnel { _ = try Engine.localPort(candidate.port) }
+      } catch {
+        warning = error.localizedDescription
+        return
+      }
+      if phase == .on {
+        stop { self.releaseLock(then: candidate, reconnect: true) }
+      } else {
+        releaseLock(then: candidate)
+      }
+    } else {
+      commitRules(candidate, confirmed: false)
+    }
+  }
+  func cancelLock() { pendingLock = nil }
+  func confirmEnableLock() {
+    if let candidate = pendingLock {
+      pendingLock = nil
+      commitRules(candidate, confirmed: true)
+    } else {
+      start()
+    }
   }
   func apply(confirmed: Bool = false) {
     commitRules(draft, confirmed: confirmed)
@@ -451,9 +627,10 @@ extension Session {
       {
         _ = try Engine.localPort(rules.port)
       }
-      if rules.locked, phase == .on, let server = library.server {
+      if rules.locked, phase == .on, let server = currentServer {
         _ = try Endpoint(server)
         if !library.rules.locked && !confirmed {
+          pendingLock = candidate
           confirmLock = true
           return
         }
@@ -461,7 +638,7 @@ extension Session {
       var next = library
       next.rules = candidate
       guard save(next) else { return }
-      draft.mode = candidate.mode
+      draft = candidate
       if phase == .on { stop(reconnect: true) }
     } catch { warning = error.localizedDescription }
   }
@@ -472,67 +649,97 @@ extension Session {
     if let meter { amount = await meter.read() } else { amount = Traffic.tunnel() }
     if serial == id, let amount, traffic != amount { traffic = amount }
   }
-  func pingAll(_ group: Group) {
-    if batch == group.id {
+  var canPingGroup: Bool {
+    !importing && !scanning && speedID == nil && batch == nil && probing.isEmpty && checking.isEmpty
+      && editable && !locked
+  }
+  func quickServers(in group: Group) -> [Server] {
+    Insight.unique(group.servers).fastestFirst(rankTime)
+  }
+  func pingAll(_ group: Group? = nil) {
+    let target = group?.id ?? allServersID
+    if batch == target {
       batchTask?.cancel()
       return
     }
-    guard !scanning, speedID == nil, batch == nil, probing.isEmpty, checking.isEmpty, editable,
-      !locked
-    else {
-      return
-    }
-    let nodes = Insight.unique(group.servers)
+    guard canPingGroup else { return }
+    let nodes = Insight.unique(group?.servers ?? library.groups.flatMap(\.servers))
     guard !nodes.isEmpty else { return }
-    batch = group.id
+    let token = serial
+    batch = target
     progress = 0
     total = nodes.count
+    probing = Set(nodes.map(\.id))
+    rebuildSections(library)
+    let activeID = phase == .on ? currentID : nil
+    let activePort = phase == .on ? upstream : nil
     batchTask = Task {
-      defer {
-        batch = nil
-        batchTask = nil
+      await BatchPing.run(nodes, activeID: activeID, activePort: activePort) { id, ms in
+        guard self.serial == token, !Task.isCancelled else { return }
+        self.recordPing(id, ms)
       }
-      var remaining = nodes.makeIterator()
-      await withTaskGroup(of: Void.self) { tasks in
-        for _ in 0..<min(3, nodes.count) {
-          if let node = remaining.next() { tasks.addTask { await self.probe(node) } }
-        }
-        while await tasks.next() != nil {
-          progress += 1
-          if !Task.isCancelled, let node = remaining.next() {
-            tasks.addTask { await self.probe(node) }
-          }
-        }
-      }
+      rankUpdate?.cancel()
+      rankUpdate = nil
+      probing.removeAll()
+      batch = nil
+      batchTask = nil
+      syncRanking()
     }
+  }
+
+  private func recordPing(_ id: String, _ ms: Int?) {
+    guard probing.remove(id) != nil else { return }
+    updatePing(id, ms: ms)
+    progress += 1
+    if progress == 1 {
+      syncRanking()
+      return
+    }
+    // Merge bursts into a single move, without waiting for the slowest profile.
+    guard rankUpdate == nil else { return }
+    rankUpdate = Task {
+      do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+      syncRanking()
+      rankUpdate = nil
+    }
+  }
+  private func updatePing(_ id: String, ms: Int?, ip: String? = nil) {
+    var result = results[id] ?? ServerResult()
+    if let ip, ip != result.ip { result = ServerResult(ip: ip) }
+    result.latency = ms
+    result.pingFailed = ms == nil
+    if ms == nil { speeds[id] = nil }
+    results[id] = result
+  }
+  func unreachable(_ node: Server) -> Bool { results[node.id]?.pingFailed == true }
+  func canProbe(_ node: Server) -> Bool {
+    batch == nil && !scanning && speedID == nil && editable && !checking.contains(node.id)
+      && !probing.contains(node.id) && probing.count < 3
+      && (!locked || (phase == .on && currentID == node.id && upstream != nil))
   }
   func probe(_ node: Server) async {
     let id = node.id
-    guard !scanning, speedID == nil, !Task.isCancelled, editable, !checking.contains(id),
-      probing.count < 3,
-      !locked || (phase == .on && library.selected == id), probing.insert(id).inserted
-    else { return }
+    guard canProbe(node), !Task.isCancelled else { return }
+    probing.insert(id)
     defer { probing.remove(id) }
-    let port = phase == .on && library.selected == id ? upstream : nil
+    let port = phase == .on && currentID == id ? upstream : nil
     let token = serial
     let (ip, ms) = await Task.detached(priority: .utility) {
       let ms = Insight.latency(node, active: port)
       return (Insight.resolve(node.host), ms)
     }.value
     guard !Task.isCancelled, token == serial else { return }
-    var result = results[id] ?? ServerResult()
-    if let ip, ip != result.ip { result = ServerResult(ip: ip) }
-    result.latency = ms
-    result.pingFailed = ms == nil
-    results[id] = result
+    updatePing(id, ms: ms, ip: ip)
+    syncRanking()
+  }
+  func canCheckIP(_ node: Server) -> Bool {
+    !unreachable(node) && speedID == nil && editable && batch == nil && !scanning
+      && !probing.contains(node.id) && !checking.contains(node.id)
   }
   func checkIP(_ node: Server, web: Bool = false) {
     let id = node.id
-    guard speedID == nil, editable, batch == nil, !probing.contains(id),
-      checking.insert(id).inserted
-    else {
-      return
-    }
+    guard canCheckIP(node) else { return }
+    checking.insert(id)
     let key = library.ping0Key
     let port = upstream
     let prior = results[id]?.ip
@@ -547,7 +754,11 @@ extension Session {
         results[id] = result
         return
       }
-      if ip != result.ip { result = ServerResult(ip: ip) }
+      if result.ip == nil {
+        result.ip = ip
+      } else if ip != result.ip {
+        result = ServerResult(ip: ip)
+      }
       if web {
         NSWorkspace.shared.open(report)
       } else {
@@ -562,14 +773,16 @@ extension Session {
         result.riskFailed = result.risk == nil
       }
       results[id] = result
+      syncRanking()
     }
   }
 }
 
 extension Session {
   func canTestSpeed(_ node: Server) -> Bool {
-    editable && !scanning && speedID == nil && batch == nil && probing.isEmpty && checking.isEmpty
-      && (!locked || (phase == .on && library.selected == node.id && upstream != nil))
+    !unreachable(node) && editable && !scanning && speedID == nil && batch == nil && probing.isEmpty
+      && checking.isEmpty
+      && (!locked || (phase == .on && currentID == node.id && upstream != nil))
   }
   func cancelSpeed() {
     guard let speedJob else { return }
@@ -581,14 +794,15 @@ extension Session {
     let job = SpeedTest()
     let token = serial
     let id = node.id
-    let active = phase == .on && library.selected == id ? upstream : nil
+    let active = phase == .on && currentID == id ? upstream : nil
+    let needsPing = results[id]?.latency == nil
     speedJob = job
     speedID = id
     interimDown = nil
     speedPhase = .preparing
     Task {
       let result = await Task.detached(priority: .utility) {
-        job.run(node, active: active) { stage, down in
+        job.run(node, active: active, verify: needsPing) { stage, down in
           Task { @MainActor in
             guard self.speedJob === job, !job.cancelled else { return }
             self.speedPhase = stage
@@ -597,7 +811,13 @@ extension Session {
         }
       }.value
       guard speedJob === job else { return }
-      if !job.cancelled, token == serial { speeds[id] = result }
+      if !job.cancelled, token == serial {
+        if needsPing {
+          updatePing(id, ms: result.latency)
+          syncRanking()
+        }
+        if !unreachable(node) { speeds[id] = result }
+      }
       speedJob = nil
       speedID = nil
       interimDown = nil

@@ -213,15 +213,19 @@ enum Insight {
     withProxy(server, active: active) { port in
       for url in healthURLs.prefix(allowFallback ? 2 : 1) {
         if Task.isCancelled { return nil }
-        let args = [
-          "-q", "-fsS", "--max-time", "8", "--connect-timeout", "6",
-          "--socks5-hostname", "127.0.0.1:\(port)", "--noproxy", "", "--output", "/dev/null",
-          "--write-out", "%{http_code} %{time_starttransfer}", url.absoluteString,
-        ]
-        if let output = run("/usr/bin/curl", args), let ms = milliseconds(output) { return ms }
+        if let ms = timeRequest(port, url: url, timeout: 8) { return ms }
       }
       return nil
     }
+  }
+  static func timeRequest(_ port: Int, url: URL, timeout: Int) -> Int? {
+    let args = [
+      "-q", "-fsS", "--max-time", String(timeout), "--connect-timeout", String(min(6, timeout)),
+      "--socks5-hostname", "127.0.0.1:\(port)", "--noproxy", "", "--output", "/dev/null",
+      "--write-out", "%{http_code} %{time_starttransfer}", url.absoluteString,
+    ]
+    if let output = run("/usr/bin/curl", args), let ms = milliseconds(output) { return ms }
+    return nil
   }
   static func lookup(_ url: String, via port: Int?) -> Data? {
     var args = ["-q", "-fsS", "--max-time", "8", "--max-filesize", "65536"]
@@ -301,5 +305,131 @@ actor FreeChecks {
       cache[ip] = (Date().addingTimeInterval(600), value)
     }
     return value
+  }
+}
+
+// One loopback listener per profile, with an explicit one-to-one outbound rule.
+// Sharing only engine startup keeps the timed HTTPS request specific to each server.
+enum BatchPing {
+  static func configuration(_ servers: [Server], ports: [Int]) throws -> Data {
+    guard let first = servers.first, servers.count == ports.count,
+      Set(ports).count == ports.count, servers.allSatisfy({ $0.core == first.core })
+    else { throw Problem("Invalid server configuration.") }
+    let xray = first.core == "xray"
+    var inputs = [JSON]()
+    var outputs = [JSON]()
+    var rules = [JSON]()
+    for (index, node) in servers.enumerated() {
+      let input = "in-\(index)"
+      let output = "out-\(index)"
+      guard var out = try JSONSerialization.jsonObject(with: node.config) as? JSON else {
+        throw Problem("Invalid server configuration.")
+      }
+      out["tag"] = output
+      outputs.append(out)
+      if xray {
+        inputs.append([
+          "tag": input, "listen": "127.0.0.1", "port": ports[index],
+          "protocol": "socks", "settings": ["auth": "noauth", "udp": false] as JSON,
+        ])
+        rules.append(["type": "field", "inboundTag": [input], "outboundTag": output])
+      } else {
+        inputs.append([
+          "tag": input, "listen": "127.0.0.1", "listen_port": ports[index],
+          "type": "socks",
+        ])
+        rules.append(["inbound": [input], "outbound": output])
+      }
+    }
+    return try encodeJSON(
+      [
+        "log": [xray ? "loglevel" : "level": "error"],
+        "inbounds": inputs, "outbounds": outputs, xray ? "routing" : "route": ["rules": rules],
+      ] as JSON)
+  }
+
+  typealias Report = @MainActor (String, Int?) -> Void
+
+  static func run(_ nodes: [Server], activeID: String?, activePort: Int?, report: @escaping Report)
+    async
+  {
+    var chunks = [[Server]]()
+    for core in ["xray", "sing-box"] {
+      let pool = nodes.filter { $0.core == core && (activePort == nil || $0.id != activeID) }
+      for start in stride(from: 0, to: pool.count, by: 48) {
+        chunks.append(Array(pool[start...].prefix(48)))
+      }
+    }
+    await withTaskGroup(of: Void.self) { tasks in
+      if let activePort, let activeID, nodes.contains(where: { $0.id == activeID }) {
+        tasks.addTask { await measure(activeID, port: activePort, report: report) }
+      }
+      for lane in 0..<min(2, chunks.count) {
+        let work = stride(from: lane, to: chunks.count, by: 2).map { chunks[$0] }
+        tasks.addTask {
+          for chunk in work {
+            guard !Task.isCancelled else { return }
+            await test(chunk, report: report)
+          }
+        }
+      }
+    }
+  }
+
+  private static func test(_ nodes: [Server], report: @escaping Report) async {
+    guard !Task.isCancelled, !Shield.armed else { return }
+    var worker: Process?
+    defer {
+      if let worker, worker.isRunning { worker.terminate() }
+    }
+    do {
+      var ports = [Int]()
+      while ports.count < nodes.count {
+        let port = try Engine.localPort(0)
+        if !ports.contains(port) { ports.append(port) }
+      }
+      let config = try configuration(nodes, ports: ports)
+      let process = try Engine.worker(Engine.backendName(nodes[0]), config, owner: getpid())
+      worker = process
+      for _ in 0..<100 {
+        if !process.isRunning || accepts(ports[0]) { break }
+        try await Task.sleep(for: .milliseconds(15))
+      }
+      guard process.isRunning, ports.allSatisfy(accepts) else {
+        throw Problem("Invalid server configuration.")
+      }
+      await withTaskGroup(of: Void.self) { tasks in
+        for (index, node) in nodes.enumerated() {
+          if index >= 12 { await tasks.next() }
+          guard !Task.isCancelled, !Shield.armed else { break }
+          let port = ports[index]
+          tasks.addTask { await measure(node.id, port: port, report: report) }
+        }
+      }
+    } catch {
+      guard !Task.isCancelled else { return }
+      if let worker, worker.isRunning { worker.terminate() }
+      worker = nil
+      // Isolate a rejected profile without losing its valid neighbors.
+      if nodes.count == 1 {
+        await report(nodes[0].id, nil)
+        return
+      }
+      let middle = nodes.count / 2
+      await test(Array(nodes[..<middle]), report: report)
+      await test(Array(nodes[middle...]), report: report)
+    }
+  }
+
+  private static func measure(_ id: String, port: Int, report: @escaping Report) async {
+    guard !Task.isCancelled, !Shield.armed else { return }
+    // Keep blocking process I/O off Swift's cooperative executor.
+    let ms: Int? = await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(
+          returning: Insight.timeRequest(port, url: Insight.healthURLs[0], timeout: 3))
+      }
+    }
+    if !Task.isCancelled { await report(id, ms) }
   }
 }

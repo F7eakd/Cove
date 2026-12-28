@@ -5,6 +5,13 @@ enum Mode: String, Codable, CaseIterable {
   case local = "Local proxy"
   case system = "System proxy"
   case tunnel = "TUN"
+  var title: String {
+    switch self {
+    case .local: return "Proxy only"
+    case .system: return "System proxy"
+    case .tunnel: return "TUN"
+    }
+  }
   var description: String {
     switch self {
     case .local: return "Use HTTP or SOCKS5 at 127.0.0.1 in the apps you configure."
@@ -28,6 +35,12 @@ struct Rules: Codable, Equatable {
   var local = true
   var locked = false
   var effective: Rules {
+    if !locked && mode != .tunnel && !apps.isEmpty {
+      var proxy = self
+      proxy.apps = []
+      if proxy.policy == .only && proxy.terms.isEmpty { proxy.policy = .bypass }
+      return proxy
+    }
     guard locked else { return self }
     var strict = self
     strict.policy = .bypass

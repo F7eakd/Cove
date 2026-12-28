@@ -1,0 +1,21 @@
+Cove bundles standalone executables and data from these projects.
+Sources are also available at https://github.com/F7eakd/Cove/releases/tag/v0.9.1
+
+Xray-core v26.10.31 (cove-xray), Mozilla Public License 2.0
+https://github.com/XTLS/Xray-core/tree/v26.10.31
+
+sing-box v1.12.12 (cove-node and router), GPL v3 or later
+Copyright (C) 2022 by nekohasekai
+https://github.com/SagerNet/sing-box/tree/v1.12.12
+
+V2Fly GeoIP 202612050636 and Cove's derived country4 and country16
+(sorted IPv4/IPv6 ranges generated using Geo.py), CC BY-SA 4.0
+https://github.com/v2fly/geoip/releases/tag/202612050636
+IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0
+https://creativecommons.org/licenses/by/4.0/
+
+V2Fly domain-list-community 20261225104325 (geosite.dat), MIT
+https://github.com/v2fly/domain-list-community/releases/tag/20261225104325
+
+World map derived from Natural Earth, public domain
+https://www.naturalearthdata.com/

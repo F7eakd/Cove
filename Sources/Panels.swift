@@ -6,22 +6,20 @@ let buildLabel =
   + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") + ")"
 
 struct Modes: View {
+  var reveal: (() -> Void)? = nil
   @EnvironmentObject var model: Session
   var body: some View {
     ForEach(Mode.allCases, id: \.self) { mode in
       Button {
         model.selectMode(mode)
+        if model.pendingMode != nil { reveal?() }
       } label: {
         if mode == model.library.rules.mode {
-          Label(L(mode.rawValue), systemImage: "checkmark")
+          Label(L(mode.title), systemImage: "checkmark")
         } else {
-          Text(L(mode.rawValue))
+          Text(L(mode.title))
         }
-      }.disabled(mode != .tunnel && (model.requiresTunnel))
-    }
-    if model.requiresTunnel {
-      Divider()
-      Text(L("App rules and the kill switch require TUN."))
+      }.disabled(!model.canChangeRouting)
     }
   }
 }
@@ -51,26 +49,9 @@ struct Preferences: View {
           Text(verbatim: "简体中文").tag("zh-Hans")
         }
         Divider()
-        LoginToggle()
+        IconPicker()
         Divider()
-        Toggle(
-          L("Automatic server switching"),
-          isOn: Binding(get: { model.automaticSwitch }, set: model.setAutomaticSwitch)
-        ).toggleStyle(.switch)
-          .onAppear { model.checkNotificationAccess() }
-        if model.automaticSwitch {
-          Text(
-            L(
-              model.notificationsBlocked
-                ? "Enable Cove notifications in System Settings to receive alerts."
-                : "After two failed checks, Cove alerts you and selects the fastest responding backup. With the kill switch, it uses previous pings."
-            )
-          )
-          .font(.caption).foregroundStyle(
-            model.notificationsBlocked ? Color.orange : Color.secondary
-          )
-          .fixedSize(horizontal: false, vertical: true)
-        }
+        LoginToggle()
         Divider()
         HStack {
           Label(L("Tunnel helper"), systemImage: "network")
@@ -174,26 +155,27 @@ struct Controls: View {
   var body: some View {
     VStack(spacing: 11) {
       HStack {
-        Image(systemName: model.locked ? "lock.shield.fill" : "shield.fill").foregroundStyle(
-          model.phase == .on ? Color.mint : .secondary)
+        Image(systemName: model.locked ? "lock.shield.fill" : "water.waves").foregroundStyle(
+          model.phase == .on ? Theme.lemon : .secondary)
         Text(L(model.phase.rawValue)).font(.headline)
         Spacer()
         if model.phase == .on { Text(model.started, style: .timer).fixedSize().monospacedDigit() }
       }
       if model.phase == .on { Stats() }
       Button {
-        if model.draft.locked && model.phase == .off || model.library.server == nil { show() }
+        if model.draft.locked && model.phase == .off || model.currentServer == nil { show() }
         model.toggle()
       } label: {
         Text(
           L(
             model.phase == .on
-              ? "Disconnect" : model.library.server == nil ? "Add server" : "Connect")
+              ? "Disconnect" : model.currentServer == nil ? "Open Subscriptions" : "Connect")
         ).frame(maxWidth: .infinity)
       }
       .buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.editable)
       Divider()
-      Menu(L(model.library.rules.mode.rawValue)) { Modes() }.disabled(!model.editable)
+      Menu(L(model.library.rules.mode.title)) { Modes(reveal: show) }.disabled(
+        !model.canChangeRouting)
       TextField(L("Search servers"), text: $search)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 4) {
@@ -210,18 +192,18 @@ struct Controls: View {
                 ForEach(nodes) { node in
                   HStack(spacing: 3) {
                     Button {
-                      model.choose(node)
+                      model.choose(node, in: section.group)
                     } label: {
                       HStack {
                         Text(Country.flag(model.results[node.id]?.ip ?? node.host))
                         Text(node.title).lineLimit(1)
                         Spacer()
-                        if model.library.selected == node.id {
+                        if model.currentID == node.id {
                           Image(systemName: "checkmark").foregroundStyle(.tint)
                         }
                       }.padding(.horizontal, 7).frame(height: 28).contentShape(Rectangle())
                         .background(
-                          model.library.selected == node.id
+                          model.currentID == node.id
                             ? Color.accentColor.opacity(0.13) : .clear,
                           in: RoundedRectangle(cornerRadius: 7))
                     }.buttonStyle(.plain)
@@ -245,95 +227,129 @@ struct Controls: View {
   }
 }
 struct ServerCard: View {
+  @LocalState private var expanded = false
+  @LocalState private var hovering = false
+  @Environment(\.accessibilityReduceMotion) private var reduce
   @EnvironmentObject var model: Session
   let node: Server
+  var group: Group? = nil
   var body: some View {
     let result = model.results[node.id] ?? ServerResult()
     let ip = result.ip ?? node.host
     let flag = Country.flag(ip)
-    let selected = model.library.selected == node.id
-    let pending = model.probing.contains(node.id) || model.checking.contains(node.id)
-    let badge = ServerColor.protocolTint(node.kind)
-    let ping = model.probing.contains(node.id) ? Color.teal : ServerColor.latency(result)
-    VStack(alignment: .leading, spacing: 9) {
-      HStack(spacing: 6) {
+    let selected =
+      model.currentID == node.id && (group == nil || model.currentGroup?.id == group?.id)
+    let failed = model.unreachable(node)
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 3) {
         Button {
-          model.choose(node)
+          model.choose(node, in: group)
         } label: {
-          HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-              Text(node.title).font(.headline).lineLimit(1)
-              HStack(spacing: 5) {
-                if flag.isEmpty { Image(systemName: "globe") } else { Text(flag) }
+          HStack(spacing: 7) {
+            ZStack {
+              if selected {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.lemon)
+              } else if !flag.isEmpty {
+                Text(flag)
+              } else {
+                Image(systemName: "globe").foregroundStyle(.secondary)
+              }
+            }.font(.title3).frame(width: 22).contentTransition(.symbolEffect(.replace))
+            VStack(alignment: .leading, spacing: 1) {
+              Text(node.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                .foregroundStyle(selected ? Theme.lemon : Color.white.opacity(failed ? 0.68 : 0.95))
+              HStack(spacing: 4) {
+                Text(node.kind.uppercased()).font(.system(size: 10, weight: .semibold))
+                  .foregroundStyle(.white.opacity(0.64))
+                  .fixedSize()
+                Text("·")
                 Text(ip).monospacedDigit().lineLimit(1).truncationMode(.middle)
-              }.font(.callout).foregroundStyle(.secondary)
+              }.font(.caption).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 2)
-            Text(node.kind.uppercased()).font(.caption2.weight(.bold)).foregroundStyle(badge)
-              .padding(.horizontal, 8).padding(.vertical, 4).background(
-                badge.opacity(0.13), in: Capsule())
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.title3)
-              .foregroundStyle(selected ? Color.accentColor : .secondary.opacity(0.5))
+            Spacer(minLength: 0)
           }.contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!model.editable)
+        }.buttonStyle(.plain).disabled(!model.editable).help(node.title + " · " + ip)
+        PingControl(node: node)
         StarButton(node: node)
+        Button {
+          withAnimation(reduce ? nil : .smooth(duration: 0.25)) { expanded.toggle() }
+        } label: {
+          Image(systemName: "chevron.down").font(.caption.weight(.medium)).rotationEffect(
+            .degrees(expanded ? 180 : 0)
+          )
+          .frame(width: 22, height: 26).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+          .foregroundStyle(.white.opacity(failed ? 0.2 : 0.58))
+          .disabled(failed)
+          .help(
+            failed
+              ? L("Retry ping to enable server tools.") : L("Check IP") + " · " + L("Speed test")
+          )
+          .accessibilityLabel(L(expanded ? "Collapse" : "Expand"))
+          .popover(isPresented: $expanded) {
+            VStack(alignment: .leading, spacing: 12) {
+              Text(node.title).font(.headline).lineLimit(1)
+              HStack(spacing: 10) {
+                Button {
+                  model.checkIP(node)
+                } label: {
+                  Label(
+                    model.checking.contains(node.id)
+                      ? "…"
+                      : result.risk.map {
+                        (result.viaPing0 ? "Ping0" : "Proxycheck") + " · \($0)/100"
+                      }
+                        ?? L(result.riskFailed ? "Retry check" : "Check IP"),
+                    systemImage: "shield.lefthalf.filled")
+                }.help(
+                  model.library.ping0Key == nil
+                    ? L("Free IP risk score via Proxycheck") : L("Check this server IP with Ping0.")
+                )
+                Spacer(minLength: 0)
+                Button {
+                  model.checkIP(node, web: true)
+                } label: {
+                  Label("Ping0", systemImage: "arrow.up.right.square")
+                }.buttonStyle(.borderless).help(L("Open the Ping0 report in your browser"))
+              }.buttonStyle(.bordered).controlSize(.small).tint(Theme.lemon)
+                .disabled(!model.canCheckIP(node))
+              SpeedRow(node: node)
+              if let risk = result.risk {
+                let low = risk <= (result.viaPing0 ? 50 : 33)
+                let high = risk >= (result.viaPing0 ? 70 : 67)
+                let color: Color = low ? .green : high ? .red : .orange
+                HStack {
+                  ProgressView(value: Double(risk), total: 100).tint(color)
+                  Text(L(low ? "Low risk" : high ? "High risk" : "Elevated")).font(
+                    .caption.weight(.medium)
+                  )
+                  .foregroundStyle(color)
+                }
+              } else if result.riskFailed {
+                Text(L("Score unavailable. Check the IP or try again later.")).font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+            }.frame(width: 300).padding(16).preferredColorScheme(.dark)
+          }
       }
-      HStack(spacing: 10) {
-        Button {
-          Task { await model.probe(node) }
-        } label: {
-          Label(
-            model.probing.contains(node.id)
-              ? "…"
-              : result.latency.map { ($0 == 0 ? "<1" : String($0)) + " " + L("ms") }
-                ?? L(result.pingFailed ? "No reply" : "Ping"), systemImage: "waveform.path.ecg")
-        }.tint(ping).foregroundStyle(ping).fontWeight(.semibold).monospacedDigit().help(
-          L("Time an HTTPS request through this profile.")
-        )
-        .disabled(model.probing.count >= 3 || (model.locked && (model.phase != .on || !selected)))
-        Button {
-          model.checkIP(node)
-        } label: {
-          Label(
-            model.checking.contains(node.id)
-              ? "…"
-              : result.risk.map { (result.viaPing0 ? "Ping0" : "Proxycheck") + " · \($0)/100" }
-                ?? L(result.riskFailed ? "Retry check" : "Check IP"),
-            systemImage: "shield.lefthalf.filled")
-        }.help(
-          model.library.ping0Key == nil
-            ? L("Free IP risk score via Proxycheck") : L("Check this server IP with Ping0."))
-        Spacer(minLength: 0)
-        Button {
-          model.checkIP(node, web: true)
-        } label: {
-          Label("Ping0", systemImage: "arrow.up.right.square")
-        }.buttonStyle(.borderless).help(L("Open the Ping0 report in your browser"))
-      }.buttonStyle(.bordered).controlSize(.small).disabled(
-        pending || !model.editable || model.batch != nil || model.speedID != nil || model.scanning)
-      SpeedRow(node: node)
-      if let risk = result.risk {
-        let low = risk <= (result.viaPing0 ? 50 : 33)
-        let high = risk >= (result.viaPing0 ? 70 : 67)
-        let color: Color = low ? .green : high ? .red : .orange
-        HStack {
-          ProgressView(value: Double(risk), total: 100).tint(color)
-          Text(L(low ? "Low risk" : high ? "High risk" : "Elevated")).font(.caption.weight(.medium))
-            .foregroundStyle(color)
-        }
-      } else if result.riskFailed {
-        Text(L("Score unavailable. Check the IP or try again later.")).font(.caption)
-          .foregroundStyle(.secondary)
-      }
-    }.padding(12).background(.background.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+    }.padding(.horizontal, 10).padding(.vertical, 7)
+      .onChange(of: failed) { if failed { expanded = false } }
+      .background(
+        selected ? Theme.lemon.opacity(0.11) : hovering ? Color.white.opacity(0.12) : Theme.panel,
+        in: RoundedRectangle(cornerRadius: 10)
+      )
+      .onHover { hovering = $0 }
+      .animation(reduce ? nil : .easeOut(duration: 0.15), value: hovering)
+      .animation(reduce ? nil : .smooth(duration: 0.25), value: selected)
       .overlay(
-        RoundedRectangle(cornerRadius: 14).stroke(
-          selected ? Color.accentColor.opacity(0.6) : .secondary.opacity(0.13),
-          lineWidth: selected ? 1.5 : 1))
+        RoundedRectangle(cornerRadius: 10).stroke(
+          selected ? Theme.lemon.opacity(0.65) : Color.white.opacity(0.04),
+          lineWidth: 1))
   }
 }
 
 struct SpeedRow: View {
+  @Environment(\.accessibilityReduceMotion) private var reduce
   @EnvironmentObject var model: Session
   let node: Server
   private func rate(_ value: Double?, _ download: Bool) -> some View {
@@ -342,39 +358,47 @@ struct SpeedRow: View {
         $0 < 0.1 ? "<0.1" : $0.formatted(.number.precision(.fractionLength($0 >= 100 ? 0 : 1)))
       } ?? "—"
     return Label(label, systemImage: download ? "arrow.down" : "arrow.up")
-      .monospacedDigit().fontWeight(.semibold).foregroundStyle(download ? Color.blue : Color.purple)
+      .monospacedDigit().fontWeight(.semibold).foregroundStyle(
+        download ? Theme.lemon : Color.primary
+      )
       .accessibilityLabel(L(download ? "Download" : "Upload") + " " + label + " " + L("Mbps"))
   }
   var body: some View {
     let id = node.id
-    let blocked = model.locked && (model.phase != .on || model.library.selected != id)
+    let blocked = model.locked && (model.phase != .on || model.currentID != id)
     HStack(spacing: 8) {
       if model.speedID == id {
-        ProgressView().controlSize(.small).tint(.indigo)
-        Text(L(model.speedPhase.rawValue)).foregroundStyle(.indigo)
+        ProgressView().controlSize(.small).tint(Theme.lemon)
+        Text(L(model.speedPhase.rawValue)).foregroundStyle(Theme.lemon)
         Spacer()
         if let down = model.interimDown {
           rate(down, true)
           Text(L("Mbps")).foregroundStyle(.secondary)
         }
-        Button(L("Stop")) { model.cancelSpeed() }.disabled(model.speedPhase == .stopping)
+        Button(L("Stop")) { model.cancelSpeed() }.tint(Theme.lemon).disabled(
+          model.speedPhase == .stopping)
       } else {
         Button {
           model.testSpeed(node)
         } label: {
           Label(L("Speed test"), systemImage: "speedometer")
-        }.tint(.indigo).foregroundStyle(.indigo).fontWeight(.semibold).disabled(
-          !model.canTestSpeed(node)
-        )
-        .help(
-          L(
-            blocked
-              ? "Firewall lock restricts tests to the active server."
-              : "Test via Cloudflare (10 MB down, 3 MB up)."))
+            .fontWeight(.semibold).padding(.horizontal, 12).frame(height: 30)
+            .foregroundStyle(.black).background(Theme.lemon, in: Capsule())
+        }.buttonStyle(.plain).disabled(!model.canTestSpeed(node))
+          .opacity(model.canTestSpeed(node) ? 1 : 0.4)
+          .help(
+            L(
+              model.unreachable(node)
+                ? "Retry ping to enable server tools."
+                : blocked
+                  ? "Firewall lock restricts tests to the active server."
+                  : "Test via Cloudflare with a LibreSpeed fallback. Each attempt uses about 10 MB down and 3 MB up."
+            ))
         Spacer(minLength: 0)
         if let result = model.speeds[id] {
           if result.down == nil && result.up == nil {
-            Text(L("Test failed")).foregroundStyle(.red)
+            Text(L("Test failed")).foregroundStyle(.red).help(
+              L("Check this server’s connection and retry."))
           } else {
             rate(result.down, true)
             rate(result.up, false)
@@ -382,6 +406,11 @@ struct SpeedRow: View {
           }
         }
       }
-    }.buttonStyle(.bordered).controlSize(.small).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
+    }.help(
+      model.speeds[id]?.usedFallback == true ? "LibreSpeed · Clouvider, Amsterdam" : "Cloudflare"
+    )
+    .buttonStyle(.bordered).controlSize(.small).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
+    .animation(reduce ? nil : .smooth(duration: 0.28), value: model.speedID)
+    .animation(reduce ? nil : .smooth(duration: 0.22), value: model.speedPhase.rawValue)
   }
 }

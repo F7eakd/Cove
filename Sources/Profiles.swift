@@ -24,15 +24,68 @@ func decode64(_ value: String) -> String? {
 struct Server: Identifiable, Codable, Hashable {
   let name: String, host: String, kind: String, core: String
   let config: Data
-  var id: String { SHA256.hash(data: config).map { String(format: "%02x", $0) }.joined() }
+  // SwiftUI reads this key repeatedly during live reordering. Derive it once per profile.
+  let id: String
+  private enum CodingKeys: CodingKey { case name, host, kind, core, config }
+  private static func identity(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    name = try c.decode(String.self, forKey: .name)
+    host = try c.decode(String.self, forKey: .host)
+    kind = try c.decode(String.self, forKey: .kind)
+    core = try c.decode(String.self, forKey: .core)
+    config = try c.decode(Data.self, forKey: .config)
+    id = Self.identity(config)
+  }
   init(_ label: String, _ host: String, _ kind: String, _ core: String, _ obj: JSON) throws {
     self.name = label.isEmpty ? host : String(label.prefix(150))
     self.host = host
     self.kind = kind
     self.core = core
     self.config = try encodeJSON(obj)
+    self.id = Self.identity(config)
   }
 }
+struct PlanUsage: Codable, Equatable {
+  let upload: Int64?
+  let download: Int64?
+  let total: Int64?
+  let expires: Date?
+  let reported: Date
+
+  init?(_ header: String?, now: Date = Date()) {
+    guard let header else { return nil }
+    var fields = [String: Int64]()
+    for entry in header.split(whereSeparator: { $0 == ";" || $0 == "," }) {
+      let pair = entry.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      if pair.count == 2, let value = Int64(pair[1]), value >= 0 {
+        fields[pair[0].lowercased()] = value
+      }
+    }
+    upload = fields["upload"]
+    download = fields["download"]
+    total = fields["total"]
+    if let timestamp = fields["expire"], timestamp > 0, timestamp <= 253402300799 {
+      expires = Date(timeIntervalSince1970: Double(timestamp))
+    } else { expires = nil }
+    reported = now
+    guard upload != nil || download != nil || total != nil || expires != nil else { return nil }
+  }
+  var used: Int64? {
+    guard let upload, let download, upload <= Int64.max - download else { return nil }
+    return upload + download
+  }
+  var remaining: Int64? {
+    guard let total, total > 0, let used else { return nil }
+    return max(0, total - used)
+  }
+  func daysLeft(at date: Date) -> Int? {
+    expires.map { max(0, Int(ceil($0.timeIntervalSince(date) / 86400))) }
+  }
+}
+
 struct Group: Codable, Identifiable {
   var id = UUID()
   var name: String
@@ -40,6 +93,7 @@ struct Group: Codable, Identifiable {
   var servers: [Server]
   var updated = Date()
   var skipped = 0
+  var usage: PlanUsage?
 }
 enum Importer {
   static func unsupported(_ text: String) -> Bool {
@@ -79,7 +133,7 @@ enum Importer {
   static func unwrap(_ s: String) -> String {
     var v = s.trimmingCharacters(in: .whitespacesAndNewlines)
     for prefix in ["happ://add/", "happ://import/", "happ://add?url=", "happ://import?url="]
-    where v.hasPrefix(prefix) {
+    where v.prefix(prefix.count).lowercased() == prefix {
       v = String(v.dropFirst(prefix.count))
       if !v.contains("://") { v = v.removingPercentEncoding ?? v }
       break
@@ -177,6 +231,11 @@ enum Importer {
       !h.isEmpty
     else { throw bad }
     let host = h.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    guard !host.isEmpty, !host.contains(where: { $0.isWhitespace }) else { throw bad }
+    if ["http", "https"].contains(scheme),
+      (!["", "/"].contains(c.path) || (scheme == "http" && c.query != nil && c.user == nil)) {
+      throw Problem("Use an HTTPS subscription URL. For a server link, choose Paste configuration.")
+    }
     let port =
       c.port ?? (["https", "hysteria2", "hy2", "tuic", "anytls"].contains(scheme) ? 443 : 0)
     guard (1...65535).contains(port) else { throw bad }

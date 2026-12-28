@@ -75,11 +75,43 @@ struct Library: Codable {
   }
   var groups: [Group] = []
   var selected: String?
+  var selectedGroupID: UUID?
+  var selectedGroup: Group? {
+    guard let selected else { return nil }
+    if let chosen = groups.first(where: { $0.id == selectedGroupID }),
+      chosen.servers.contains(where: { $0.id == selected })
+    {
+      return chosen
+    }
+    return groups.first { $0.servers.contains { $0.id == selected } }
+  }
+  mutating func select(_ node: Server, in group: Group? = nil) {
+    selected = node.id
+    if let group { selectedGroupID = group.id }
+    selectedGroupID = selectedGroup?.id
+  }
+  mutating func removeGroup(_ id: UUID) {
+    let current = selectedGroup?.id
+    groups.removeAll { $0.id == id }
+    prunePreferences()
+    if server == nil {
+      selected = groups.lazy.compactMap { $0.servers.first?.id }.first
+    }
+    if selectedGroupID == id || current == id || selectedGroupID == nil {
+      selectedGroupID = selectedGroup?.id
+    }
+  }
   var ping0Key: String?
   var rules = Rules()
+  var subscriptions: [Group] { groups.filter { $0.source != nil } }
+  var currentPlan: Group? {
+    guard let selected else { return nil }
+    if let group = selectedGroup, group.source != nil { return group }
+    return subscriptions.first { $0.servers.contains { $0.id == selected } }
+  }
   var server: Server? {
     guard let selected else { return nil }
-    return groups.lazy.compactMap { $0.servers.first { $0.id == selected } }.first
+    return selectedGroup?.servers.first { $0.id == selected }
   }
 }
 enum Vault {
@@ -132,7 +164,75 @@ enum Vault {
     try data.write(to: file, options: .atomic)
   }
 }
+extension Array where Element == Server {
+  func fastestFirst(_ latency: (String) -> Int?) -> [Server] {
+    // Compute each profile digest once. Stable sorting preserves ties and failed probes.
+    map { ($0, latency($0.id) ?? Int.max) }.sorted { $0.1 < $1.1 }.map { $0.0 }
+  }
+}
+
+enum ImportMode: CaseIterable {
+  case automatic, subscription, configuration
+
+  func isSubscription(_ input: String) -> Bool {
+    if self != .automatic { return self == .subscription }
+    let source = Importer.unwrap(input)
+    guard source.lowercased().hasPrefix("https://"),
+      !source.contains(where: { $0.isNewline })
+    else { return false }
+    // A bare host:port or credentials indicate a proxy. Happ wrappers indicate a feed.
+    if input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("happ://") {
+      return true
+    }
+    guard let parts = URLComponents(string: source) else { return true }
+    let bare = (parts.path.isEmpty || parts.path == "/") && parts.query == nil
+    return !(bare && (parts.port != nil || parts.user != nil))
+  }
+}
+
 enum Subscription {
+  static func metadata(_ response: HTTPURLResponse) -> PlanUsage? {
+    PlanUsage(response.value(forHTTPHeaderField: "subscription-userinfo"))
+  }
+
+  static func open(_ url: URL) async throws -> (URLSession, URLSession.AsyncBytes, HTTPURLResponse)
+  {
+    guard url.scheme?.lowercased() == "https" else { throw Problem("Invalid profile structure.") }
+    let session = URLSession(configuration: .ephemeral, delegate: HTTPSOnly(), delegateQueue: nil)
+    do {
+      let (bytes, response) = try await session.bytes(for: Subscription.request(url))
+      if let http = response as? HTTPURLResponse {
+        if http.value(forHTTPHeaderField: "x-hwid-limit") == "true" {
+          throw Problem(
+            "The provider reports a device limit. Check registered devices in your subscription account."
+          )
+        }
+        if [401, 403].contains(http.statusCode) {
+          throw Problem(
+            "Provider denied access (HTTP \(http.statusCode)). Check the link, device allowance or request an Xray export."
+          )
+        }
+      }
+      guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+        throw Problem(
+          "The provider rejected the subscription request. Check the URL or use an export.")
+      }
+      return (session, bytes, http)
+    } catch {
+      session.invalidateAndCancel()
+      throw error
+    }
+  }
+
+  static func usage(_ url: URL) async throws -> PlanUsage {
+    let (session, _, http) = try await open(url)
+    defer { session.invalidateAndCancel() }
+    guard let usage = Subscription.metadata(http) else {
+      throw Problem("This provider did not report usage or expiry.")
+    }
+    return usage
+  }
+
   static func request(_ url: URL, defaults: UserDefaults = .standard) -> URLRequest {
     let host = (url.host ?? "").lowercased()
     let key =
@@ -142,7 +242,7 @@ enum Subscription {
     if defaults.string(forKey: key) == nil { defaults.set(identifier, forKey: key) }
     var request = URLRequest(
       url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 22)
-    request.setValue("Happ/4.8.11 (macOS; Cove/0.9)", forHTTPHeaderField: "User-Agent")
+    request.setValue("Happ/4.8.11 (macOS; Cove/0.9.1)", forHTTPHeaderField: "User-Agent")
     request.setValue(identifier, forHTTPHeaderField: "x-hwid")
     request.setValue("macOS", forHTTPHeaderField: "x-device-os")
     return request
@@ -168,34 +268,23 @@ final class HTTPSOnly: NSObject, URLSessionTaskDelegate {
   }
 }
 func importGroup(_ input: String, name: String, subscription: Bool) async throws -> Group {
+  guard input.utf8.count <= 8_388_608 else {
+    throw Problem("Enter a server link or a subscription of up to 8 MB.")
+  }
   let source = Importer.unwrap(input)
+  var usage: PlanUsage?
   var content = source
   var title = name.trimmingCharacters(in: .whitespacesAndNewlines)
   if subscription {
-    guard let url = URL(string: source), url.scheme == "https", let host = url.host,
-      !source.contains("\n")
+    guard let url = URL(string: source), url.scheme?.lowercased() == "https", let host = url.host,
+      !host.isEmpty, !source.contains(where: { $0.isWhitespace }),
+      (1...65535).contains(url.port ?? 443)
     else {
       throw Problem("Use an HTTPS subscription URL. For a server link, choose Paste configuration.")
     }
-    let session = URLSession(configuration: .ephemeral, delegate: HTTPSOnly(), delegateQueue: nil)
+    let (session, bytes, http) = try await Subscription.open(url)
     defer { session.invalidateAndCancel() }
-    let (bytes, response) = try await session.bytes(for: Subscription.request(url))
-    if let http = response as? HTTPURLResponse {
-      if http.value(forHTTPHeaderField: "x-hwid-limit") == "true" {
-        throw Problem(
-          "The provider reports a device limit. Check registered devices in your subscription account."
-        )
-      }
-      if [401, 403].contains(http.statusCode) {
-        throw Problem(
-          "Provider denied access (HTTP \(http.statusCode)). Check the link, device allowance or request an Xray export."
-        )
-      }
-    }
-    guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-      throw Problem(
-        "The provider rejected the subscription request. Check the URL or use an export.")
-    }
+    usage = Subscription.metadata(http)
     var data = Data()
     for try await byte in bytes {
       guard data.count < 8_388_608 else { throw Problem("The subscription exceeds 8 MB.") }
@@ -213,5 +302,5 @@ func importGroup(_ input: String, name: String, subscription: Bool) async throws
   let (nodes, skip) = try Importer.parse(content)
   return Group(
     name: title.isEmpty ? (nodes.count == 1 ? nodes[0].name : "Imported servers") : title,
-    source: subscription ? source : nil, servers: nodes, skipped: skip)
+    source: subscription ? source : nil, servers: nodes, skipped: skip, usage: usage)
 }

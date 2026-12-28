@@ -54,7 +54,7 @@ extension Session {
   }
   func startMonitor() {
     monitorTask?.cancel()
-    guard automaticSwitch, phase == .on, let active = library.server, let port = upstream else {
+    guard automaticSwitch, phase == .on, let active = currentServer, let port = upstream else {
       return
     }
     let token = serial
@@ -109,11 +109,12 @@ extension Session {
         scanning = false
         if let target {
           var next = library
-          next.selected = target.id
+          next.select(target)
           guard save(next) else {
             connectionNotice = L("Couldn’t switch servers.")
             return
           }
+          sessionOnlyServer = nil
           outage.attempts += 1
           connectionNotice = L("Switching server…")
           stop(reconnect: true, automatic: true)
@@ -159,6 +160,7 @@ extension Session {
       measured[node.id]?.pingFailed = false
     }
     results = measured
+    syncRanking()
     guard let winner = ranked.first else { return nil }
     // Avoid disrupting a connection that recovered during the scan.
     if await probe.responds() {
