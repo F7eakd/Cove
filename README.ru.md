@@ -4,9 +4,9 @@
 
 [English](README.md)
 
-Прокси-клиент для Mac с чипом Apple и macOS 14 или новее. Добавьте подписку или ссылки на отдельные серверы. Часто используемые серверы можно отметить звёздочкой и переключать прямо из строки меню. Своих серверов у Cove нет.
+Прокси-клиент для Mac с процессором Intel или Apple silicon и macOS 14 или новее. Добавьте подписку или ссылки на отдельные серверы. Часто используемые серверы можно отметить звёздочкой и переключать прямо из строки меню. Своих серверов у Cove нет.
 
-**[Скачать Cove 0.9.1 для Apple silicon](https://github.com/F7eakd/Cove/releases/download/v0.9.1/Cove-0.9.1-macOS-arm64.zip)** · macOS 14+
+**[Скачать Cove 0.9.1 для Apple silicon](https://github.com/F7eakd/Cove/releases/download/v0.9.1/Cove-0.9.1-macOS-arm64.zip)** · **[Intel (x86_64)](https://github.com/F7eakd/Cove/releases/download/v0.9.1/Cove-0.9.1-macOS-x86_64.zip)** · macOS 14+
 
 ![Главная](Previews/home.png)
 
@@ -48,7 +48,7 @@
 
 ## Сборка из исходников
 
-Для сборки нужны инструменты командной строки Xcode и Python 3. Выполните `bash build.sh`, затем `bash check.sh`. Скрипт загрузит [компоненты](Release/Components.txt) и проверит [контрольные суммы](Release/Upstream.sha256).
+Для сборки нужны инструменты командной строки Xcode и Python 3. Выполните `bash build.sh`, затем `bash check.sh`. По умолчанию используется архитектура этого Mac. Для другой архитектуры перед обеими командами выполните `export COVE_ARCH=x86_64` или `export COVE_ARCH=arm64`. Скрипт загрузит [компоненты](Release/Components.txt) и проверит [контрольные суммы](Release/Upstream.sha256).
 
 [Версия для Android 13 и новее](Android/README.md) пока доступна в исходниках. Готового APK в этом выпуске нет.
 

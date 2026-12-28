@@ -4,9 +4,9 @@
 
 [По-русски](README.ru.md)
 
-A menu bar proxy client for Apple silicon Macs running macOS 14 or later. Import a subscription or individual server links, keep favorites at the top and switch servers without opening the main window. You supply your own servers.
+A menu bar proxy client for Intel and Apple silicon Macs running macOS 14 or later. Import a subscription or individual server links, keep favorites at the top and switch servers without opening the main window. You supply your own servers.
 
-**[Download Cove 0.9.1 for Apple silicon](https://github.com/F7eakd/Cove/releases/download/v0.9.1/Cove-0.9.1-macOS-arm64.zip)** · macOS 14+
+**[Download Cove 0.9.1 for Apple silicon](https://github.com/F7eakd/Cove/releases/download/v0.9.1/Cove-0.9.1-macOS-arm64.zip)** · **[Intel (x86_64)](https://github.com/F7eakd/Cove/releases/download/v0.9.1/Cove-0.9.1-macOS-x86_64.zip)** · macOS 14+
 
 ![Home dashboard](Previews/home.png)
 
@@ -48,6 +48,6 @@ For an untested server, Cove checks HTTPS reachability before transferring any s
 
 ## Source
 
-Install Xcode Command Line Tools and Python 3. Run `bash build.sh` and then `bash check.sh`. The build downloads [upstream components](Release/Components.txt) and verifies [pinned checksums](Release/Upstream.sha256).
+Install Xcode Command Line Tools and Python 3. Run `bash build.sh` and then `bash check.sh`. The build defaults to the host architecture. To cross-compile, run `export COVE_ARCH=x86_64` or `export COVE_ARCH=arm64` before both commands. The build downloads [upstream components](Release/Components.txt) and verifies [pinned checksums](Release/Upstream.sha256).
 
 The [Android 13+ port](Android/README.md) is experimental. This release contains no APK.
